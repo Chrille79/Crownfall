@@ -1,0 +1,237 @@
+<!doctype html>
+<html lang="sv">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Crownfall — Lookdev POC v0.1</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700&family=Inter:wght@400;500;600&display=swap"
+      rel="stylesheet"
+    />
+  </head>
+  <body>
+    <div id="app">
+      <canvas id="scene-canvas"></canvas>
+      <div id="loading-overlay">
+        <div class="loading-card">
+          <div class="loading-crest">⚔</div>
+          <h1>CROWNFALL</h1>
+          <p class="loading-subtitle">Lordaeron Valley · Lookdev POC v0.1</p>
+          <div class="loading-bar-track">
+            <div id="loading-bar-fill"></div>
+          </div>
+          <p id="loading-status">Laddar KayKit-modeller…</p>
+        </div>
+      </div>
+
+      <header id="title-badge">
+        <div class="badge-title">CROWNFALL</div>
+        <div class="badge-sub" id="map-subtitle">Twisted Meadows (1v1) · 220×220 m</div>
+      </header>
+
+      <div id="resource-bar">
+        <div class="res-pill" title="Trä — för att bygga byggnader (levereras till Brädgården)">
+          <span class="res-icon">🪵</span>
+          <span class="res-label">Trä</span>
+          <span class="res-val" id="res-wood">100</span>
+        </div>
+        <div class="res-sep"></div>
+        <div class="res-pill" title="Sten — för bättre byggnader, murar & torn (levereras till Slottet)">
+          <span class="res-icon">🪨</span>
+          <span class="res-label">Sten</span>
+          <span class="res-val" id="res-stone">50</span>
+        </div>
+        <div class="res-sep"></div>
+        <div class="res-pill" title="Guld — för soldater & uppgraderingar (levereras till Slottet)">
+          <span class="res-icon">🪙</span>
+          <span class="res-label">Guld</span>
+          <span class="res-val" id="res-gold">250</span>
+        </div>
+        <div class="res-sep"></div>
+        <div class="res-pill" title="Mat — hur många gubbar du kan ha (ökas med Bondgård / Väderkvarn)">
+          <span class="res-icon">🌾</span>
+          <span class="res-label">Mat</span>
+          <span class="res-val" id="res-food">5 / 12</span>
+        </div>
+      </div>
+
+      <div id="selection-box" class="hidden"></div>
+      <div id="hp-bars-layer"></div>
+      <div id="floating-popups"></div>
+
+      <div id="victory-overlay" class="hidden">
+        <div class="victory-card">
+          <div class="victory-icon">🏆</div>
+          <h2>SEGER!</h2>
+          <p id="victory-text">Fiendens fäste har fallit i ruiner!</p>
+          <div class="victory-actions">
+            <button id="btn-victory-continue" class="cam-btn active">Fortsätt spela</button>
+            <button id="btn-victory-restart" class="cam-btn">Spela igen</button>
+          </div>
+        </div>
+      </div>
+
+      <div id="minimap-wrap" title="Klicka eller dra för att hoppa med kameran">
+        <canvas id="minimap-canvas"></canvas>
+        <div class="minimap-label" id="minimap-label">Twisted Meadows · 220×220 m</div>
+      </div>
+
+      <aside id="hud-panel">
+        <div class="hud-section">
+          <div class="hud-label">Spelkarta</div>
+          <div class="cam-grid" id="map-buttons">
+            <button data-map="twisted_meadows" class="cam-btn active">Twisted Meadows</button>
+            <button data-map="demo_valley" class="cam-btn">Demo: Dal</button>
+          </div>
+        </div>
+
+        <div class="hud-section">
+          <div class="hud-label">Tid på dygnet</div>
+          <div class="tod-grid" id="tod-buttons">
+            <button data-tod="morning" class="tod-btn">
+              <span class="tod-icon">🌅</span><span>Morgon</span>
+            </button>
+            <button data-tod="day" class="tod-btn active">
+              <span class="tod-icon">☀️</span><span>Dag</span>
+            </button>
+            <button data-tod="sunset" class="tod-btn">
+              <span class="tod-icon">🌇</span><span>Solnedgång</span>
+            </button>
+            <button data-tod="night" class="tod-btn">
+              <span class="tod-icon">🌙</span><span>Natt</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="hud-section">
+          <div class="hud-label">Kameravyer</div>
+          <div class="cam-grid" id="cam-buttons">
+            <button data-cam="overview" class="cam-btn active">Översikt</button>
+            <button data-cam="citadel" class="cam-btn">Borgen</button>
+            <button data-cam="waterfall" class="cam-btn">Bro &amp; Fall</button>
+            <button data-cam="outpost" class="cam-btn">Utpost</button>
+          </div>
+        </div>
+
+        <div class="hud-section">
+          <div class="hud-label">Terrängstil</div>
+          <div class="cam-grid" id="terrain-buttons">
+            <button data-terrain="custom" class="cam-btn active">Egen Hex</button>
+            <button data-terrain="kaykit" class="cam-btn">KayKit Hex</button>
+          </div>
+        </div>
+
+        <div class="hud-section">
+          <div class="hud-label" id="worker-label">Arbetare (5/5 valda)</div>
+          <div class="cam-grid" id="unit-buttons">
+            <button data-unit-mode="wood" class="cam-btn">🪵 Trä</button>
+            <button data-unit-mode="stone" class="cam-btn">🪨 Sten</button>
+            <button data-unit-mode="gold" class="cam-btn">🪙 Guld</button>
+            <button data-unit-mode="idle" class="cam-btn">Idle</button>
+          </div>
+          <div class="cam-grid">
+            <button id="btn-select-all" class="cam-btn">👥 Välj alla</button>
+            <button id="btn-focus-unit" class="cam-btn">🎯 Zooma</button>
+          </div>
+          <div class="unit-grid" id="unit-scale-buttons">
+            <button data-unit-scale="1" class="cam-btn">1×</button>
+            <button data-unit-scale="1.5" class="cam-btn active">1,5×</button>
+            <button data-unit-scale="2" class="cam-btn">2×</button>
+          </div>
+        </div>
+
+        <div class="hud-section">
+          <div class="hud-label">Fog of War</div>
+          <label class="toggle-row">
+            <span>Aktivera dimma</span>
+            <input type="checkbox" id="toggle-fow" checked />
+          </label>
+          <div class="unit-grid" id="fow-shape-buttons">
+            <button data-fow-shape="round" class="cam-btn">Rund</button>
+            <button data-fow-shape="soft-hex" class="cam-btn active">Mjuk Hex</button>
+            <button data-fow-shape="hex" class="cam-btn">Hex</button>
+          </div>
+          <div class="cam-grid" id="fow-buttons">
+            <button id="btn-fow-reset" class="cam-btn">Startvy</button>
+            <button id="btn-fow-reveal" class="cam-btn">Röj allt</button>
+          </div>
+        </div>
+
+        <div class="hud-section">
+          <div class="hud-label">Grafiklager</div>
+          <div class="toggle-list">
+            <label class="toggle-row">
+              <span>SSAO (GTAO)</span>
+              <input type="checkbox" id="toggle-ssao" checked />
+            </label>
+            <label class="toggle-row">
+              <span>Bloom</span>
+              <input type="checkbox" id="toggle-bloom" checked />
+            </label>
+            <label class="toggle-row">
+              <span>Molnskuggor</span>
+              <input type="checkbox" id="toggle-clouds" checked />
+            </label>
+          </div>
+        </div>
+
+        <div class="hud-footer" id="fps-counter">60 FPS</div>
+      </aside>
+
+      <div id="placement-banner" class="hidden"></div>
+
+      <section id="command-card">
+        <div class="cmd-tabs">
+          <button data-cmd-tab="build" class="cmd-tab active">🔨 Bygg</button>
+          <button data-cmd-tab="train" class="cmd-tab">🏰 Träna</button>
+          <button id="btn-select-army" class="cmd-tab cmd-army-btn" title="Markera alla Riddare & Bågskyttar">⚔️ Armé (0)</button>
+        </div>
+        <div class="cmd-grid" id="cmd-panel-build">
+          <button data-build="farm" class="cmd-btn" title="Ger +6 Mat + 2 vetefält">
+            <span class="cmd-title">🌾 Väderkvarn</span>
+            <span class="cmd-cost">40🪵 · +6 Mat</span>
+          </button>
+          <button data-build="barracks" class="cmd-btn" title="Låser upp Riddare & Bågskyttar">
+            <span class="cmd-title">⚔️ Kasern</span>
+            <span class="cmd-cost">60🪵 30🪨</span>
+          </button>
+          <button data-build="tower" class="cmd-btn" title="Ger stor aktiv Fog of War-sikt">
+            <span class="cmd-title">🏰 Vakttorn</span>
+            <span class="cmd-cost">30🪵 40🪨</span>
+          </button>
+          <button data-build="lumbermill" class="cmd-btn" title="Extra inlämningsplats för Trä">
+            <span class="cmd-title">🪓 Brädgård</span>
+            <span class="cmd-cost">50🪵</span>
+          </button>
+        </div>
+        <div class="cmd-grid hidden" id="cmd-panel-train">
+          <button data-train="worker" class="cmd-btn" title="Tränas i Slottet — samlar Trä, Sten, Guld & bygger">
+            <span class="cmd-title">🪓 Arbetare</span>
+            <span class="cmd-cost">50🪙 · 1🌾</span>
+          </button>
+          <button data-train="knight" class="cmd-btn" title="Kräver byggd Kasern — tung närstridssoldat">
+            <span class="cmd-title">🛡️ Riddare</span>
+            <span class="cmd-cost">90🪙 20🪵 · 2🌾</span>
+          </button>
+          <button data-train="archer" class="cmd-btn" title="Kräver byggd Kasern — snabb bågskytt">
+            <span class="cmd-title">🏹 Bågskytt</span>
+            <span class="cmd-cost">80🪙 30🪵 · 1🌾</span>
+          </button>
+        </div>
+      </section>
+
+      <div id="controls-hint">
+        <span><b>Vänsterdrag</b>: Urvalsbox</span>
+        <span>·</span>
+        <span><b>Högerklick</b>: Gå / Samla / Attackera</span>
+        <span>·</span>
+        <span><b>WASD</b> / Mellandrag: Panorera</span>
+        <span>·</span>
+        <span><b>Högerdrag</b> / Q·E: Rotera</span>
+      </div>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

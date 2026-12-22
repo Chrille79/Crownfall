@@ -1,0 +1,1778 @@
+import * as THREE from 'three';
+import { GLTFLoader, type GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import * as SkeletonUtils from 'three/examples/jsm/utils/SkeletonUtils.js';
+import { AssetBank, enhanceStylizedMaterial } from './assets';
+import type { ConstructionSite, ConstructionSystem } from './construction';
+import type { EconomyNodesManager, GoldMineNode, StoneQuarryNode } from './economyNodes';
+import type { EnemyBuilding, EnemyBuildingsManager } from './enemyBuildings';
+import { WATER_Y } from './mapData';
+import type { SharedWorldUniforms } from './terrain';
+import type { GroundLog, HarvestableTree, InteractiveTreeManager } from './treeManager';
+import { type WorldMapData, findHexPath } from './worldMap';
+
+export type ResourceKind = 'wood' | 'stone' | 'gold';
+export type WorkerCommandMode = 'idle' | 'wood' | 'stone' | 'gold';
+export type UnitType = 'worker' | 'knight' | 'archer';
+export type UnitTeam = 'blue' | 'red';
+
+export interface HpBarDescriptor {
+  id: string;
+  x: number;
+  y: number;
+  z: number;
+  hp: number;
+  maxHp: number;
+  isEnemy: boolean;
+  isBuilding: boolean;
+}
+
+type UnitTask =
+  | 'idle'
+  | 'walk'
+  | 'to_tree'
+  | 'chopping'
+  | 'picking_up'
+  | 'to_stone'
+  | 'mining_stone'
+  | 'to_gold'
+  | 'mining_gold'
+  | 'to_build'
+  | 'building'
+  | 'carrying'
+  | 'attack_unit'
+  | 'attack_building'
+  | 'dead';
+
+type AnimKey = 'idle' | 'walk' | 'run' | 'chop' | 'pickaxe' | 'hammer' | 'pickup' | 'melee' | 'bow' | 'death';
+
+export interface LumberjackSystem {
+  group: THREE.Group;
+  getPositions: () => THREE.Vector3[];
+  getUnitCount: () => number;
+  getArmyCount: () => number;
+  getFoodUsed: () => number;
+  getSelectedCount: () => number;
+  getPrimaryPosition: () => THREE.Vector3;
+  getPrimaryYaw: () => number;
+  getMode: () => WorkerCommandMode;
+  setMode: (mode: WorkerCommandMode) => void;
+  setUnitScaleMultiplier: (mult: number) => void;
+  selectAll: () => void;
+  selectArmy: () => void;
+  selectInScreenRect: (
+    minX: number,
+    minY: number,
+    maxX: number,
+    maxY: number,
+    camera: THREE.Camera,
+    viewportW: number,
+    viewportH: number
+  ) => number;
+  spawnUnit: (unitType: UnitType, x: number, z: number, team?: UnitTeam) => void;
+  assignWorkerToBuild: (site: ConstructionSite) => void;
+  commandOrSelectAt: (x: number, z: number, forceCommand?: boolean) => void;
+  getHpBars: (fowQuery?: (x: number, z: number) => { explored: number; visible: number }) => HpBarDescriptor[];
+  resetStart: () => void;
+  update: (
+    dt: number,
+    elapsed: number,
+    fowQuery?: (x: number, z: number) => { explored: number; visible: number }
+  ) => void;
+}
+
+const WORKER_PATH = '/assets/kaykit/adventurers/Characters/gltf/Barbarian.glb';
+const KNIGHT_PATH = '/assets/kaykit/adventurers/Characters/gltf/Knight.glb';
+const RANGER_PATH = '/assets/kaykit/adventurers/Characters/gltf/Ranger.glb';
+const AXE_PATH = '/assets/kaykit/adventurers/Assets/gltf/axe_1handed.gltf';
+const SWORD_PATH = '/assets/kaykit/adventurers/Assets/gltf/sword_1handed.gltf';
+const SHIELD_PATH = '/assets/kaykit/adventurers/Assets/gltf/shield_round_color.gltf';
+const BOW_PATH = '/assets/kaykit/adventurers/Assets/gltf/bow_withString.gltf';
+const ARROW_PATH = '/assets/kaykit/adventurers/Assets/gltf/arrow_bow.gltf';
+const ANIM_GENERAL_PATH = '/assets/kaykit/animation/Animations/gltf/Rig_Medium/Rig_Medium_General.glb';
+const ANIM_MOVE_PATH = '/assets/kaykit/animation/Animations/gltf/Rig_Medium/Rig_Medium_MovementBasic.glb';
+const ANIM_TOOLS_PATH = '/assets/kaykit/animation/Animations/gltf/Rig_Medium/Rig_Medium_Tools.glb';
+const ANIM_MELEE_PATH = '/assets/kaykit/animation/Animations/gltf/Rig_Medium/Rig_Medium_CombatMelee.glb';
+const ANIM_RANGED_PATH = '/assets/kaykit/animation/Animations/gltf/Rig_Medium/Rig_Medium_CombatRanged.glb';
+
+interface CachedCharacterAssets {
+  workerGltf: GLTF;
+  knightGltf: GLTF;
+  rangerGltf: GLTF;
+  axeGltf: GLTF;
+  swordGltf: GLTF;
+  shieldGltf: GLTF;
+  bowGltf: GLTF;
+  arrowGltf: GLTF;
+  idleClip: THREE.AnimationClip;
+  walkClip: THREE.AnimationClip;
+  runClip: THREE.AnimationClip;
+  chopClip: THREE.AnimationClip;
+  pickaxeClip: THREE.AnimationClip;
+  hammerClip: THREE.AnimationClip;
+  pickupClip: THREE.AnimationClip;
+  meleeClip: THREE.AnimationClip;
+  bowClip: THREE.AnimationClip;
+  deathClip: THREE.AnimationClip;
+}
+
+let cachedAssetsPromise: Promise<CachedCharacterAssets> | null = null;
+
+function loadCharacterAssets(): Promise<CachedCharacterAssets> {
+  if (!cachedAssetsPromise) {
+    const loader = new GLTFLoader();
+    cachedAssetsPromise = Promise.all([
+      loader.loadAsync(WORKER_PATH),
+      loader.loadAsync(KNIGHT_PATH),
+      loader.loadAsync(RANGER_PATH),
+      loader.loadAsync(AXE_PATH),
+      loader.loadAsync(SWORD_PATH),
+      loader.loadAsync(SHIELD_PATH),
+      loader.loadAsync(BOW_PATH),
+      loader.loadAsync(ARROW_PATH),
+      loader.loadAsync(ANIM_GENERAL_PATH),
+      loader.loadAsync(ANIM_MOVE_PATH),
+      loader.loadAsync(ANIM_TOOLS_PATH),
+      loader.loadAsync(ANIM_MELEE_PATH),
+      loader.loadAsync(ANIM_RANGED_PATH),
+    ]).then(
+      ([
+        workerGltf,
+        knightGltf,
+        rangerGltf,
+        axeGltf,
+        swordGltf,
+        shieldGltf,
+        bowGltf,
+        arrowGltf,
+        generalGltf,
+        moveGltf,
+        toolsGltf,
+        meleeGltf,
+        rangedGltf,
+      ]) => {
+        const findClip = (clips: THREE.AnimationClip[], name: string) =>
+          clips.find((c) => c.name === name) ?? clips[0];
+        return {
+          workerGltf,
+          knightGltf,
+          rangerGltf,
+          axeGltf,
+          swordGltf,
+          shieldGltf,
+          bowGltf,
+          arrowGltf,
+          idleClip: findClip(generalGltf.animations, 'Idle_A'),
+          walkClip: findClip(moveGltf.animations, 'Walking_A'),
+          runClip: findClip(moveGltf.animations, 'Running_A'),
+          chopClip: findClip(toolsGltf.animations, 'Chopping'),
+          pickaxeClip: findClip(toolsGltf.animations, 'Pickaxing'),
+          hammerClip: findClip(toolsGltf.animations, 'Hammering'),
+          pickupClip: findClip(generalGltf.animations, 'PickUp'),
+          meleeClip: findClip(meleeGltf.animations, 'Melee_1H_Attack_Chop'),
+          bowClip: findClip(rangedGltf.animations, 'Ranged_Bow_Release'),
+          deathClip: findClip(generalGltf.animations, 'Death_A'),
+        };
+      }
+    );
+  }
+  return cachedAssetsPromise;
+}
+
+function createStylizedPickaxe(sharedUniforms: SharedWorldUniforms): THREE.Group {
+  const g = new THREE.Group();
+  const woodMat = enhanceStylizedMaterial(
+    new THREE.MeshStandardMaterial({ color: new THREE.Color('#7c4a26'), roughness: 0.8 }),
+    sharedUniforms,
+    { roughness: 0.8 }
+  );
+  const ironMat = enhanceStylizedMaterial(
+    new THREE.MeshStandardMaterial({ color: new THREE.Color('#667180'), roughness: 0.55, metalness: 0.25 }),
+    sharedUniforms,
+    { roughness: 0.55 }
+  );
+  const handle = new THREE.Mesh(new THREE.BoxGeometry(0.10, 1.15, 0.10), woodMat);
+  handle.position.y = 0.34;
+  handle.castShadow = true;
+  g.add(handle);
+
+  const headMid = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.17, 0.16), ironMat);
+  headMid.position.y = 0.80;
+  headMid.castShadow = true;
+  g.add(headMid);
+
+  const tipFront = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.11, 0.11), ironMat);
+  tipFront.position.set(0.28, 0.74, 0);
+  tipFront.rotation.z = -0.32;
+  tipFront.castShadow = true;
+  g.add(tipFront);
+
+  const tipBack = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.11, 0.11), ironMat);
+  tipBack.position.set(-0.24, 0.76, 0);
+  tipBack.rotation.z = 0.28;
+  tipBack.castShadow = true;
+  g.add(tipBack);
+
+  return g;
+}
+
+function createStylizedHammer(sharedUniforms: SharedWorldUniforms): THREE.Group {
+  const g = new THREE.Group();
+  const woodMat = enhanceStylizedMaterial(
+    new THREE.MeshStandardMaterial({ color: new THREE.Color('#8a522a'), roughness: 0.8 }),
+    sharedUniforms,
+    { roughness: 0.8 }
+  );
+  const ironMat = enhanceStylizedMaterial(
+    new THREE.MeshStandardMaterial({ color: new THREE.Color('#5a6472'), roughness: 0.5, metalness: 0.3 }),
+    sharedUniforms,
+    { roughness: 0.5 }
+  );
+  const handle = new THREE.Mesh(new THREE.BoxGeometry(0.10, 0.95, 0.10), woodMat);
+  handle.position.y = 0.28;
+  handle.castShadow = true;
+  g.add(handle);
+
+  const head = new THREE.Mesh(new THREE.BoxGeometry(0.52, 0.28, 0.26), ironMat);
+  head.position.y = 0.72;
+  head.castShadow = true;
+  g.add(head);
+  return g;
+}
+
+interface ImpactChip {
+  mesh: THREE.Mesh;
+  vel: THREE.Vector3;
+  rotVel: THREE.Vector3;
+  life: number;
+  maxLife: number;
+}
+
+interface ArrowProjectile {
+  mesh: THREE.Object3D;
+  start: THREE.Vector3;
+  end: THREE.Vector3;
+  elapsed: number;
+  duration: number;
+  arcHeight: number;
+  damage: number;
+  attackerTeam: UnitTeam;
+  targetUnit: GameUnit | null;
+  targetBuilding: EnemyBuilding | null;
+}
+
+interface GameUnit {
+  id: number;
+  team: UnitTeam;
+  unitType: UnitType;
+  foodCost: number;
+  hp: number;
+  maxHp: number;
+  attackDamage: number;
+  attackRange: number;
+  attackInterval: number;
+  attackCooldown: number;
+  alive: boolean;
+  deathTimer: number;
+  initialRole: ResourceKind;
+  selected: boolean;
+  root: THREE.Group;
+  charObj: THREE.Object3D;
+  axeObj: THREE.Object3D | null;
+  pickaxeObj: THREE.Object3D | null;
+  hammerObj: THREE.Object3D | null;
+  carriedWoodObj: THREE.Object3D | null;
+  carriedStoneObj: THREE.Object3D | null;
+  carriedGoldObj: THREE.Object3D | null;
+  selectionRing: THREE.Mesh;
+  selectionRingMat: THREE.MeshBasicMaterial;
+  visionRing: THREE.Mesh;
+  mixer: THREE.AnimationMixer;
+  actions: Record<AnimKey, THREE.AnimationAction>;
+  activeAnim: AnimKey;
+  pos: THREE.Vector3;
+  moveTarget: THREE.Vector3;
+  pathQueue: { x: number; z: number }[];
+  startPos: THREE.Vector3;
+  startYaw: number;
+  yaw: number;
+  task: UnitTask;
+  targetTree: HarvestableTree | null;
+  targetStone: StoneQuarryNode | null;
+  targetMine: GoldMineNode | null;
+  targetSite: ConstructionSite | null;
+  targetEnemyUnit: GameUnit | null;
+  targetEnemyBuilding: EnemyBuilding | null;
+  pendingLog: GroundLog | null;
+  pickupTimer: number;
+  miningHits: number;
+  carryingKind: ResourceKind | null;
+  carryingAmount: number;
+  lastSwingNormTime: number;
+}
+
+export async function buildLumberjackSystem(
+  bank: AssetBank,
+  sharedUniforms: SharedWorldUniforms,
+  map: WorldMapData,
+  treeManager: InteractiveTreeManager,
+  economyNodes: EconomyNodesManager,
+  enemyBuildings: EnemyBuildingsManager,
+  construction: ConstructionSystem,
+  lumberDropoffPos: THREE.Vector3,
+  keepDropoffPos: THREE.Vector3,
+  onSelectionChange?: (selectedCount: number, totalCount: number) => void,
+  onDeliverResource?: (kind: ResourceKind, amount: number, worldPos: THREE.Vector3) => void,
+  onBuildingDestroyed?: (b: EnemyBuilding) => void,
+  onEnemyKilled?: (bountyGold: number, worldPos: THREE.Vector3) => void
+): Promise<LumberjackSystem> {
+  const assets = await loadCharacterAssets();
+
+  const group = new THREE.Group();
+  group.name = `GameUnits_${map.id}`;
+
+  const matCache = new Map<THREE.Material, THREE.Material>();
+  const enhanceHierarchy = (root: THREE.Object3D, tintHex?: string) => {
+    root.traverse((obj) => {
+      if ((obj as THREE.Mesh).isMesh) {
+        const mesh = obj as THREE.Mesh;
+        mesh.castShadow = true;
+        mesh.receiveShadow = true;
+        mesh.frustumCulled = false;
+        const orig = mesh.material;
+        if (orig && !Array.isArray(orig) && (orig as THREE.MeshStandardMaterial).isMeshStandardMaterial) {
+          const stdOrig = orig as THREE.MeshStandardMaterial;
+          if (tintHex) {
+            const tinted = enhanceStylizedMaterial(stdOrig, sharedUniforms, { roughness: 0.62 });
+            tinted.color = new THREE.Color(tintHex);
+            mesh.material = tinted;
+          } else {
+            let enhanced = matCache.get(stdOrig);
+            if (!enhanced) {
+              enhanced = enhanceStylizedMaterial(stdOrig, sharedUniforms, { roughness: 0.72 });
+              matCache.set(stdOrig, enhanced);
+            }
+            mesh.material = enhanced;
+          }
+        }
+      }
+    });
+  };
+
+  const haloMat = new THREE.MeshBasicMaterial({
+    color: new THREE.Color('#47c8ff'),
+    transparent: true,
+    opacity: 0.12,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  });
+  const ringGeom = new THREE.RingGeometry(0.74, 0.98, 32);
+  const haloGeom = new THREE.RingGeometry(15.1, 15.5, 48);
+
+  const pingMat = new THREE.MeshBasicMaterial({
+    color: new THREE.Color('#6ee7b7'),
+    transparent: true,
+    opacity: 0.0,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+    toneMapped: false,
+  });
+  const pingRing = new THREE.Mesh(new THREE.RingGeometry(0.55, 0.9, 24), pingMat);
+  pingRing.rotation.x = -Math.PI / 2;
+  pingRing.visible = false;
+  group.add(pingRing);
+  let pingTimer = 0;
+
+  const chipGeom = new THREE.BoxGeometry(0.15, 0.09, 0.22);
+  const chipMats: Record<'wood' | 'stone' | 'gold' | 'fire' | 'blood', THREE.MeshStandardMaterial> = {
+    wood: new THREE.MeshStandardMaterial({ color: new THREE.Color('#d8a15d'), roughness: 0.85 }),
+    stone: new THREE.MeshStandardMaterial({ color: new THREE.Color('#9ea7b4'), roughness: 0.8 }),
+    gold: new THREE.MeshStandardMaterial({
+      color: new THREE.Color('#ffd046'),
+      emissive: new THREE.Color('#f59e0b'),
+      emissiveIntensity: 0.35,
+      roughness: 0.35,
+      metalness: 0.4,
+    }),
+    fire: new THREE.MeshStandardMaterial({
+      color: new THREE.Color('#ff7b29'),
+      emissive: new THREE.Color('#ff5500'),
+      emissiveIntensity: 0.7,
+      roughness: 0.4,
+    }),
+    blood: new THREE.MeshStandardMaterial({
+      color: new THREE.Color('#ef4444'),
+      emissive: new THREE.Color('#b91c1c'),
+      emissiveIntensity: 0.3,
+      roughness: 0.5,
+    }),
+  };
+
+  const chips: ImpactChip[] = [];
+  for (let i = 0; i < 64; i++) {
+    const m = new THREE.Mesh(chipGeom, chipMats.wood);
+    m.visible = false;
+    m.castShadow = true;
+    group.add(m);
+    chips.push({
+      mesh: m,
+      vel: new THREE.Vector3(),
+      rotVel: new THREE.Vector3(),
+      life: 0,
+      maxLife: 0.55,
+    });
+  }
+  let chipCursor = 0;
+  const spawnImpactChips = (
+    kind: 'wood' | 'stone' | 'gold' | 'fire' | 'blood',
+    originX: number,
+    originY: number,
+    originZ: number,
+    burstCount = 5,
+    spreadScale = 1.0
+  ) => {
+    const mat = chipMats[kind];
+    for (let k = 0; k < burstCount; k++) {
+      const c = chips[chipCursor];
+      chipCursor = (chipCursor + 1) % chips.length;
+      c.mesh.material = mat;
+      c.mesh.visible = true;
+      c.mesh.position.set(
+        originX + (Math.random() - 0.5) * 0.45 * spreadScale,
+        originY + 1.15 + (Math.random() - 0.5) * 0.4 * spreadScale,
+        originZ + (Math.random() - 0.5) * 0.45 * spreadScale
+      );
+      const ang = Math.random() * Math.PI * 2;
+      const spd = (1.8 + Math.random() * 2.8) * spreadScale;
+      c.vel.set(Math.cos(ang) * spd, (2.7 + Math.random() * 2.6) * spreadScale, Math.sin(ang) * spd);
+      c.rotVel.set((Math.random() - 0.5) * 14, (Math.random() - 0.5) * 14, (Math.random() - 0.5) * 14);
+      c.maxLife = 0.48 + Math.random() * 0.34;
+      c.life = c.maxLife;
+      c.mesh.scale.setScalar((0.85 + Math.random() * 0.65) * Math.min(1.8, spreadScale));
+    }
+  };
+
+  // Active flying arrows
+  const arrows: ArrowProjectile[] = [];
+  const spawnArrow = (
+    from: THREE.Vector3,
+    to: THREE.Vector3,
+    damage: number,
+    attackerTeam: UnitTeam,
+    targetUnit: GameUnit | null,
+    targetBuilding: EnemyBuilding | null
+  ) => {
+    const arrowMesh = assets.arrowGltf.scene.clone(true);
+    enhanceHierarchy(arrowMesh);
+    arrowMesh.scale.setScalar(1.6);
+    arrowMesh.position.copy(from);
+    group.add(arrowMesh);
+
+    const dist = from.distanceTo(to);
+    const duration = Math.max(0.18, Math.min(0.85, dist / 28));
+    arrows.push({
+      mesh: arrowMesh,
+      start: from.clone(),
+      end: to.clone(),
+      elapsed: 0,
+      duration,
+      arcHeight: Math.min(5.2, 0.8 + dist * 0.14),
+      damage,
+      attackerTeam,
+      targetUnit,
+      targetBuilding,
+    });
+  };
+
+  const BASE_UNIT_SCALE = 0.88;
+  let scaleMultiplier = 1.5;
+  const WALK_SPEED = 5.5;
+  const SOLDIER_SPEED = 7.6;
+  const CARRY_SPEED = 4.6;
+  const CHOP_STAND_DIST = 1.48;
+  const RESOURCE_PER_TRIP = 10;
+
+  let nextUnitId = 1;
+  const units: GameUnit[] = [];
+
+  const switchUnitAnim = (u: GameUnit, next: AnimKey) => {
+    if (next === u.activeAnim) return;
+    const prevAction = u.actions[u.activeAnim];
+    const nextAction = u.actions[next];
+    nextAction.reset();
+    nextAction.setEffectiveTimeScale(
+      next === 'walk'
+        ? u.carryingKind
+          ? 1.0
+          : 1.18
+        : next === 'run'
+          ? 1.12
+          : next === 'melee' || next === 'bow'
+            ? 1.15
+            : next === 'chop' || next === 'pickaxe' || next === 'hammer'
+              ? 1.1
+              : next === 'pickup'
+                ? 1.35
+                : 1.0
+    );
+    nextAction.setEffectiveWeight(1);
+    nextAction.play();
+    prevAction.crossFadeTo(nextAction, 0.18, false);
+    u.activeAnim = next;
+  };
+
+  const syncCarriedVisuals = (u: GameUnit) => {
+    if (u.unitType !== 'worker') return;
+    if (u.carriedWoodObj) u.carriedWoodObj.visible = u.carryingKind === 'wood';
+    if (u.carriedStoneObj) u.carriedStoneObj.visible = u.carryingKind === 'stone';
+    if (u.carriedGoldObj) u.carriedGoldObj.visible = u.carryingKind === 'gold';
+
+    if (u.carryingKind !== null) {
+      if (u.axeObj) u.axeObj.visible = false;
+      if (u.pickaxeObj) u.pickaxeObj.visible = false;
+      if (u.hammerObj) u.hammerObj.visible = false;
+    } else if (u.task === 'to_build' || u.task === 'building') {
+      if (u.axeObj) u.axeObj.visible = false;
+      if (u.pickaxeObj) u.pickaxeObj.visible = false;
+      if (u.hammerObj) u.hammerObj.visible = true;
+    } else if (
+      u.task === 'to_stone' ||
+      u.task === 'mining_stone' ||
+      u.task === 'to_gold' ||
+      u.task === 'mining_gold'
+    ) {
+      if (u.axeObj) u.axeObj.visible = false;
+      if (u.pickaxeObj) u.pickaxeObj.visible = true;
+      if (u.hammerObj) u.hammerObj.visible = false;
+    } else {
+      if (u.axeObj) u.axeObj.visible = true;
+      if (u.pickaxeObj) u.pickaxeObj.visible = false;
+      if (u.hammerObj) u.hammerObj.visible = false;
+    }
+  };
+
+  const refreshSelectionRings = () => {
+    let selCount = 0;
+    let totalBlue = 0;
+    for (const u of units) {
+      if (!u.alive) continue;
+      if (u.team === 'red') {
+        u.selectionRingMat.color.set('#ef4444');
+        u.selectionRingMat.opacity = 0.72;
+        continue;
+      }
+      totalBlue++;
+      if (u.selected) selCount++;
+      const activeCol =
+        u.unitType === 'knight' ? '#60a5fa' : u.unitType === 'archer' ? '#34d399' : '#47c8ff';
+      u.selectionRingMat.color.set(u.selected ? activeCol : '#94a3b8');
+      u.selectionRingMat.opacity = u.selected ? 0.92 : 0.28;
+    }
+    onSelectionChange?.(selCount, totalBlue);
+  };
+
+  const applyDamageToUnit = (target: GameUnit, damage: number) => {
+    if (!target.alive) return;
+    target.hp = Math.max(0, target.hp - damage);
+    spawnImpactChips('blood', target.pos.x, target.pos.y, target.pos.z, 4, 0.75);
+
+    if (target.hp <= 0) {
+      target.alive = false;
+      target.selected = false;
+      target.task = 'dead';
+      target.deathTimer = 2.6;
+      target.selectionRing.visible = false;
+      target.visionRing.visible = false;
+      treeManager.releaseClaim(target.id);
+      switchUnitAnim(target, 'death');
+
+      if (target.team === 'red') {
+        onEnemyKilled?.(25, new THREE.Vector3(target.pos.x, target.pos.y + 2.8, target.pos.z));
+      }
+      refreshSelectionRings();
+    }
+  };
+
+  const applyDamageToBuilding = (b: EnemyBuilding, damage: number) => {
+    if (b.destroyed) return;
+    const res = enemyBuildings.damageBuilding(b, damage);
+    spawnImpactChips(
+      res.destroyedNow ? 'fire' : 'stone',
+      b.x,
+      b.y + 1.5,
+      b.z,
+      res.destroyedNow ? 18 : 5,
+      res.destroyedNow ? 1.85 : 1.0
+    );
+    if (res.destroyedNow) {
+      onBuildingDestroyed?.(b);
+    }
+  };
+
+  const createUnitInstance = (
+    unitType: UnitType,
+    x: number,
+    z: number,
+    yaw: number,
+    team: UnitTeam = 'blue',
+    initialRole: ResourceKind = 'wood'
+  ): GameUnit => {
+    const id = nextUnitId++;
+    const unitRoot = new THREE.Group();
+    unitRoot.name = `${team}_${unitType}_${id}`;
+    group.add(unitRoot);
+
+    const srcScene =
+      unitType === 'knight'
+        ? assets.knightGltf.scene
+        : unitType === 'archer'
+          ? assets.rangerGltf.scene
+          : assets.workerGltf.scene;
+
+    const charClone = SkeletonUtils.clone(srcScene);
+    enhanceHierarchy(charClone, team === 'red' ? '#ff9696' : undefined);
+    const typeScaleBoost = unitType === 'knight' ? 1.08 : 1.0;
+    charClone.scale.setScalar(BASE_UNIT_SCALE * scaleMultiplier * typeScaleBoost);
+    unitRoot.add(charClone);
+
+    let handSlotR: THREE.Object3D | null = null;
+    let handSlotL: THREE.Object3D | null = null;
+    let chestBone: THREE.Object3D | null = null;
+    charClone.traverse((obj) => {
+      if (!handSlotR && /^handslot\.?r$/i.test(obj.name)) handSlotR = obj;
+      if (!handSlotL && /^handslot\.?l$/i.test(obj.name)) handSlotL = obj;
+      if (!chestBone && obj.name === 'chest') chestBone = obj;
+    });
+
+    let axeObj: THREE.Object3D | null = null;
+    let pickaxeObj: THREE.Object3D | null = null;
+    let hammerObj: THREE.Object3D | null = null;
+    let carriedWoodObj: THREE.Object3D | null = null;
+    let carriedStoneObj: THREE.Object3D | null = null;
+    let carriedGoldObj: THREE.Object3D | null = null;
+
+    if (unitType === 'worker') {
+      axeObj = assets.axeGltf.scene.clone(true);
+      enhanceHierarchy(axeObj);
+      axeObj.rotation.y = Math.PI;
+      pickaxeObj = createStylizedPickaxe(sharedUniforms);
+      pickaxeObj.visible = false;
+      hammerObj = createStylizedHammer(sharedUniforms);
+      hammerObj.visible = false;
+
+      const slotR = handSlotR ?? unitRoot;
+      (slotR as THREE.Object3D).add(axeObj, pickaxeObj, hammerObj);
+
+      carriedWoodObj = bank.clone('decoration/props/resource_lumber.gltf');
+      carriedWoodObj.visible = false;
+      carriedStoneObj = bank.clone('decoration/props/resource_stone.gltf');
+      carriedStoneObj.visible = false;
+      carriedGoldObj = bank.clone('decoration/props/resource_stone.gltf');
+      enhanceHierarchy(carriedGoldObj, '#ffd23f');
+      carriedGoldObj.visible = false;
+
+      const mountCarry = (obj: THREE.Object3D, sc: number, py: number) => {
+        if (chestBone) {
+          obj.scale.setScalar(sc);
+          obj.position.set(0.0, py, 0.44);
+          obj.rotation.set(0.18, 0.0, 0.06);
+          (chestBone as THREE.Object3D).add(obj);
+        } else {
+          obj.scale.setScalar(sc * 0.9);
+          obj.position.set(0, 1.35, 0.42);
+          unitRoot.add(obj);
+        }
+      };
+      mountCarry(carriedWoodObj, 1.85, 0.26);
+      mountCarry(carriedStoneObj, 1.75, 0.22);
+      mountCarry(carriedGoldObj, 1.75, 0.22);
+    } else if (unitType === 'knight') {
+      const sword = assets.swordGltf.scene.clone(true);
+      enhanceHierarchy(sword);
+      if (handSlotR) (handSlotR as THREE.Object3D).add(sword);
+
+      const shield = assets.shieldGltf.scene.clone(true);
+      enhanceHierarchy(shield, team === 'red' ? '#ff8585' : undefined);
+      if (handSlotL) (handSlotL as THREE.Object3D).add(shield);
+    } else if (unitType === 'archer') {
+      const bow = assets.bowGltf.scene.clone(true);
+      enhanceHierarchy(bow);
+      if (handSlotL) (handSlotL as THREE.Object3D).add(bow);
+    }
+
+    const selectionRingMat = new THREE.MeshBasicMaterial({
+      color: new THREE.Color(team === 'red' ? '#ef4444' : '#47c8ff'),
+      transparent: true,
+      opacity: team === 'red' ? 0.72 : 0.9,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      toneMapped: false,
+    });
+    const selectionRing = new THREE.Mesh(ringGeom, selectionRingMat);
+    selectionRing.rotation.x = -Math.PI / 2;
+    selectionRing.position.y = 0.08;
+    unitRoot.add(selectionRing);
+
+    const visionRing = new THREE.Mesh(haloGeom, haloMat);
+    visionRing.rotation.x = -Math.PI / 2;
+    visionRing.position.y = 0.07;
+    visionRing.visible = team === 'blue';
+    unitRoot.add(visionRing);
+
+    const mixer = new THREE.AnimationMixer(charClone);
+    const actions: Record<AnimKey, THREE.AnimationAction> = {
+      idle: mixer.clipAction(assets.idleClip),
+      walk: mixer.clipAction(assets.walkClip),
+      run: mixer.clipAction(assets.runClip),
+      chop: mixer.clipAction(assets.chopClip),
+      pickaxe: mixer.clipAction(assets.pickaxeClip),
+      hammer: mixer.clipAction(assets.hammerClip),
+      pickup: mixer.clipAction(assets.pickupClip),
+      melee: mixer.clipAction(assets.meleeClip),
+      bow: mixer.clipAction(assets.bowClip),
+      death: mixer.clipAction(assets.deathClip),
+    };
+    actions.idle.setLoop(THREE.LoopRepeat, Infinity);
+    actions.walk.setLoop(THREE.LoopRepeat, Infinity);
+    actions.run.setLoop(THREE.LoopRepeat, Infinity);
+    actions.chop.setLoop(THREE.LoopRepeat, Infinity);
+    actions.pickaxe.setLoop(THREE.LoopRepeat, Infinity);
+    actions.hammer.setLoop(THREE.LoopRepeat, Infinity);
+    actions.melee.setLoop(THREE.LoopRepeat, Infinity);
+    actions.bow.setLoop(THREE.LoopRepeat, Infinity);
+    actions.pickup.setLoop(THREE.LoopOnce, 1);
+    actions.pickup.clampWhenFinished = true;
+    actions.death.setLoop(THREE.LoopOnce, 1);
+    actions.death.clampWhenFinished = true;
+    actions.idle.play();
+    actions.chop.time = (id % 5) * 0.37;
+    actions.pickaxe.time = (id % 5) * 0.31;
+
+    const startY = Math.max(WATER_Y + 0.1, map.getTerrainHeight(x, z));
+    const startPos = new THREE.Vector3(x, startY, z);
+    unitRoot.position.copy(startPos);
+    unitRoot.rotation.y = yaw;
+
+    const maxHp =
+      unitType === 'knight'
+        ? team === 'blue'
+          ? 180
+          : 130
+        : unitType === 'archer'
+          ? team === 'blue'
+            ? 100
+            : 80
+          : 80;
+    const attackDamage =
+      unitType === 'knight'
+        ? team === 'blue'
+          ? 24
+          : 15
+        : unitType === 'archer'
+          ? team === 'blue'
+            ? 16
+            : 11
+          : 10;
+    const attackRange = unitType === 'archer' ? 16.5 : 2.6;
+    const attackInterval = unitType === 'archer' ? 1.15 : 0.95;
+
+    const unit: GameUnit = {
+      id,
+      team,
+      unitType,
+      foodCost: unitType === 'knight' ? 2 : 1,
+      hp: maxHp,
+      maxHp,
+      attackDamage,
+      attackRange,
+      attackInterval,
+      attackCooldown: 0.25,
+      alive: true,
+      deathTimer: 0,
+      initialRole,
+      selected: team === 'blue' && unitType === 'worker',
+      root: unitRoot,
+      charObj: charClone,
+      axeObj,
+      pickaxeObj,
+      hammerObj,
+      carriedWoodObj,
+      carriedStoneObj,
+      carriedGoldObj,
+      selectionRing,
+      selectionRingMat,
+      visionRing,
+      mixer,
+      actions,
+      activeAnim: 'idle',
+      pos: startPos.clone(),
+      moveTarget: startPos.clone(),
+      pathQueue: [],
+      startPos,
+      startYaw: yaw,
+      yaw,
+      task: 'idle',
+      targetTree: null,
+      targetStone: null,
+      targetMine: null,
+      targetSite: null,
+      targetEnemyUnit: null,
+      targetEnemyBuilding: null,
+      pendingLog: null,
+      pickupTimer: 0,
+      miningHits: 0,
+      carryingKind: null,
+      carryingAmount: 0,
+      lastSwingNormTime: 0,
+    };
+    units.push(unit);
+    return unit;
+  };
+
+  // Spawn Blue Workers + Red Enemy Defenders
+  for (const sp of map.workerSpawns) {
+    createUnitInstance('worker', sp.x, sp.z, sp.yaw, 'blue', sp.role ?? 'wood');
+  }
+  for (const esp of map.enemyUnitSpawns) {
+    createUnitInstance(esp.unitType, esp.x, esp.z, esp.yaw, 'red');
+  }
+
+  let activeMode: WorkerCommandMode = 'wood';
+
+  const getSelectedBlueUnits = () => {
+    const sel = units.filter((u) => u.alive && u.team === 'blue' && u.selected);
+    return sel.length > 0 ? sel : units.filter((u) => u.alive && u.team === 'blue');
+  };
+
+  const getNearestLumberDropoff = (fromX: number, fromZ: number): THREE.Vector3 => {
+    const extras = construction.getExtraLumberDropoffs();
+    let best = lumberDropoffPos;
+    let bestD = Math.hypot(fromX - lumberDropoffPos.x, fromZ - lumberDropoffPos.z);
+    for (const p of extras) {
+      const d = Math.hypot(fromX - p.x, fromZ - p.z);
+      if (d < bestD) {
+        bestD = d;
+        best = p;
+      }
+    }
+    return best;
+  };
+
+  const assignUnitPath = (u: GameUnit, goalX: number, goalZ: number) => {
+    const path = findHexPath(map, u.pos.x, u.pos.z, goalX, goalZ);
+    u.pathQueue = path;
+    const first = u.pathQueue.shift();
+    if (first) {
+      u.moveTarget.set(first.x, Math.max(WATER_Y + 0.1, map.getTerrainHeight(first.x, first.z)), first.z);
+    }
+  };
+
+  const clearUnitTargets = (u: GameUnit) => {
+    treeManager.releaseClaim(u.id);
+    u.targetTree = null;
+    u.targetStone = null;
+    u.targetMine = null;
+    u.targetSite = null;
+    u.targetEnemyUnit = null;
+    u.targetEnemyBuilding = null;
+    u.pendingLog = null;
+  };
+
+  const sendUnitToDeliver = (u: GameUnit, kind: ResourceKind, amount: number) => {
+    clearUnitTargets(u);
+    u.carryingKind = kind;
+    u.carryingAmount = amount;
+    u.task = 'carrying';
+    syncCarriedVisuals(u);
+
+    const dropPos = kind === 'wood' ? getNearestLumberDropoff(u.pos.x, u.pos.z) : keepDropoffPos;
+    const ox = ((u.id % 3) - 1) * 1.3;
+    assignUnitPath(u, dropPos.x + ox, dropPos.z);
+    switchUnitAnim(u, 'walk');
+  };
+
+  const assignUnitToTree = (u: GameUnit, tree: HarvestableTree) => {
+    clearUnitTargets(u);
+    u.targetTree = tree;
+    treeManager.claimTree(tree, u.id);
+    u.task = 'to_tree';
+    syncCarriedVisuals(u);
+    const dx = u.pos.x - tree.x;
+    const dz = u.pos.z - tree.z;
+    const len = Math.hypot(dx, dz) || 1;
+    assignUnitPath(u, tree.x + (dx / len) * CHOP_STAND_DIST, tree.z + (dz / len) * CHOP_STAND_DIST);
+    switchUnitAnim(u, 'walk');
+  };
+
+  const assignUnitToStone = (u: GameUnit, stone: StoneQuarryNode) => {
+    clearUnitTargets(u);
+    u.targetStone = stone;
+    u.miningHits = 0;
+    u.task = 'to_stone';
+    syncCarriedVisuals(u);
+    const dx = u.pos.x - stone.x;
+    const dz = u.pos.z - stone.z;
+    const len = Math.hypot(dx, dz) || 1;
+    assignUnitPath(u, stone.x + (dx / len) * 2.25, stone.z + (dz / len) * 2.25);
+    switchUnitAnim(u, 'walk');
+  };
+
+  const assignUnitToGold = (u: GameUnit, mine: GoldMineNode) => {
+    clearUnitTargets(u);
+    u.targetMine = mine;
+    u.miningHits = 0;
+    u.task = 'to_gold';
+    syncCarriedVisuals(u);
+    assignUnitPath(u, mine.entranceX, mine.entranceZ);
+    switchUnitAnim(u, 'walk');
+  };
+
+  const assignUnitToBuildSite = (u: GameUnit, site: ConstructionSite) => {
+    clearUnitTargets(u);
+    u.carryingKind = null;
+    u.carryingAmount = 0;
+    u.targetSite = site;
+    u.task = 'to_build';
+    syncCarriedVisuals(u);
+    const dx = u.pos.x - site.x;
+    const dz = u.pos.z - site.z;
+    const len = Math.hypot(dx, dz) || 1;
+    assignUnitPath(u, site.x + (dx / len) * 2.65, site.z + (dz / len) * 2.65);
+    switchUnitAnim(u, 'walk');
+  };
+
+  const assignUnitAttackUnit = (u: GameUnit, enemy: GameUnit) => {
+    clearUnitTargets(u);
+    u.carryingKind = null;
+    u.targetEnemyUnit = enemy;
+    u.task = 'attack_unit';
+    syncCarriedVisuals(u);
+  };
+
+  const assignUnitAttackBuilding = (u: GameUnit, bldg: EnemyBuilding) => {
+    clearUnitTargets(u);
+    u.carryingKind = null;
+    u.targetEnemyBuilding = bldg;
+    u.task = 'attack_building';
+    syncCarriedVisuals(u);
+    const standDist = u.unitType === 'archer' ? Math.max(8, u.attackRange - 2.0) : bldg.radius + 1.4;
+    const dx = u.pos.x - bldg.x;
+    const dz = u.pos.z - bldg.z;
+    const len = Math.hypot(dx, dz) || 1;
+    if (len > standDist + 0.8) {
+      assignUnitPath(u, bldg.x + (dx / len) * standDist, bldg.z + (dz / len) * standDist);
+    }
+  };
+
+  const assignNextByRole = (u: GameUnit, role: ResourceKind) => {
+    if (u.unitType !== 'worker' || u.team !== 'blue') {
+      u.task = 'idle';
+      switchUnitAnim(u, 'idle');
+      return;
+    }
+    if (role === 'wood') {
+      const unitY = map.getTerrainHeight(u.pos.x, u.pos.z);
+      const t =
+        treeManager.findNearestStandingTree(u.pos.x, u.pos.z, u.id, 3.2, unitY, false) ??
+        treeManager.findNearestStandingTree(lumberDropoffPos.x, lumberDropoffPos.z, u.id, 4.5, unitY, false);
+      if (t) return assignUnitToTree(u, t);
+    } else if (role === 'stone') {
+      const s =
+        economyNodes.findNearestStone(u.pos.x, u.pos.z) ??
+        economyNodes.findNearestStone(keepDropoffPos.x, keepDropoffPos.z);
+      if (s) return assignUnitToStone(u, s);
+    } else if (role === 'gold') {
+      const m =
+        economyNodes.findNearestGoldMine(u.pos.x, u.pos.z) ??
+        economyNodes.findNearestGoldMine(keepDropoffPos.x, keepDropoffPos.z);
+      if (m) return assignUnitToGold(u, m);
+    }
+    u.task = 'idle';
+    syncCarriedVisuals(u);
+    switchUnitAnim(u, 'idle');
+  };
+
+  const assignInitialRoles = () => {
+    for (const u of units) {
+      if (u.team === 'blue' && u.unitType === 'worker') assignNextByRole(u, u.initialRole);
+    }
+    refreshSelectionRings();
+  };
+
+  const findNearestEnemyUnit = (fromX: number, fromZ: number, team: UnitTeam, maxDist: number): GameUnit | null => {
+    let best: GameUnit | null = null;
+    let bestSq = maxDist * maxDist;
+    for (const u of units) {
+      if (!u.alive || u.team === team) continue;
+      const dx = u.pos.x - fromX;
+      const dz = u.pos.z - fromZ;
+      const dSq = dx * dx + dz * dz;
+      if (dSq < bestSq) {
+        bestSq = dSq;
+        best = u;
+      }
+    }
+    return best;
+  };
+
+  const assignWorkerToBuild = (site: ConstructionSite) => {
+    const workers = units.filter((u) => u.alive && u.team === 'blue' && u.unitType === 'worker');
+    const selectedWorkers = workers.filter((u) => u.selected);
+    const pool = selectedWorkers.length > 0 ? selectedWorkers : workers;
+    if (pool.length === 0) return;
+
+    let best = pool[0];
+    let bestD = Infinity;
+    for (const w of pool) {
+      const d = Math.hypot(w.pos.x - site.x, w.pos.z - site.z) + (w.task === 'building' ? 25 : 0);
+      if (d < bestD) {
+        bestD = d;
+        best = w;
+      }
+    }
+    assignUnitToBuildSite(best, site);
+  };
+
+  const setMode = (mode: WorkerCommandMode) => {
+    activeMode = mode;
+    const targets = getSelectedBlueUnits();
+    for (const u of targets) {
+      if (mode === 'idle' || u.unitType !== 'worker') {
+        clearUnitTargets(u);
+        u.task = 'idle';
+        u.pathQueue = [];
+        u.moveTarget.copy(u.pos);
+        syncCarriedVisuals(u);
+        switchUnitAnim(u, 'idle');
+      } else if (u.carryingKind === mode) {
+        sendUnitToDeliver(u, u.carryingKind, u.carryingAmount || RESOURCE_PER_TRIP);
+      } else {
+        u.carryingKind = null;
+        u.carryingAmount = 0;
+        assignNextByRole(u, mode);
+      }
+    }
+  };
+
+  const selectAll = () => {
+    for (const u of units) {
+      if (u.alive && u.team === 'blue') u.selected = true;
+    }
+    refreshSelectionRings();
+  };
+
+  const selectArmy = () => {
+    const soldiers = units.filter((u) => u.alive && u.team === 'blue' && u.unitType !== 'worker');
+    if (soldiers.length === 0) return;
+    for (const u of units) {
+      if (u.team === 'blue') u.selected = u.alive && u.unitType !== 'worker';
+    }
+    refreshSelectionRings();
+  };
+
+  const tmpProj = new THREE.Vector3();
+  const selectInScreenRect = (
+    minX: number,
+    minY: number,
+    maxX: number,
+    maxY: number,
+    camera: THREE.Camera,
+    viewportW: number,
+    viewportH: number
+  ): number => {
+    const inside: GameUnit[] = [];
+    for (const u of units) {
+      if (!u.alive || u.team !== 'blue') continue;
+      tmpProj.set(u.pos.x, u.pos.y + 1.1, u.pos.z).project(camera);
+      if (tmpProj.z > 1) continue;
+      const sx = (tmpProj.x * 0.5 + 0.5) * viewportW;
+      const sy = (-tmpProj.y * 0.5 + 0.5) * viewportH;
+      if (sx >= minX && sx <= maxX && sy >= minY && sy <= maxY) {
+        inside.push(u);
+      }
+    }
+    if (inside.length === 0) return 0;
+
+    // Classic Warcraft III ergonomics: if both soldiers and workers are dragged, select all soldiers first if desired;
+    // selecting everyone inside the green box feels direct & intuitive!
+    const insideSet = new Set(inside);
+    for (const u of units) {
+      if (u.team === 'blue') u.selected = insideSet.has(u);
+    }
+    refreshSelectionRings();
+    return inside.length;
+  };
+
+  const spawnUnit = (unitType: UnitType, x: number, z: number, team: UnitTeam = 'blue') => {
+    const jitterX = (Math.random() - 0.5) * 2.2;
+    const jitterZ = (Math.random() - 0.5) * 2.2;
+    const u = createUnitInstance(unitType, x + jitterX, z + jitterZ, 0.6, team, 'wood');
+    if (team === 'blue') {
+      if (unitType === 'worker') {
+        u.selected = false;
+        assignNextByRole(u, 'wood');
+      } else {
+        for (const other of units) {
+          if (other.team === 'blue' && other.unitType === 'worker') other.selected = false;
+        }
+        u.selected = true;
+        u.task = 'walk';
+        assignUnitPath(u, x + jitterX + 3.0, z + jitterZ + 2.5);
+        switchUnitAnim(u, 'run');
+      }
+    }
+    refreshSelectionRings();
+  };
+
+  const commandOrSelectAt = (x: number, z: number, forceCommand = false) => {
+    const clampedX = Math.max(-map.halfMap + 4, Math.min(map.halfMap - 4, x));
+    const clampedZ = Math.max(-map.halfMap + 4, Math.min(map.halfMap - 4, z));
+    const ty = Math.max(WATER_Y + 0.1, map.getTerrainHeight(clampedX, clampedZ));
+
+    // 1. Left-click directly on a friendly Blue unit -> select it!
+    if (!forceCommand) {
+      let clickedUnit: GameUnit | null = null;
+      let bestDist = 1.85 * scaleMultiplier;
+      for (const u of units) {
+        if (!u.alive || u.team !== 'blue') continue;
+        const d = Math.hypot(u.pos.x - clampedX, u.pos.z - clampedZ);
+        if (d < bestDist) {
+          bestDist = d;
+          clickedUnit = u;
+        }
+      }
+      if (clickedUnit) {
+        for (const u of units) {
+          if (u.team === 'blue') u.selected = u === clickedUnit;
+        }
+        refreshSelectionRings();
+        return;
+      }
+    }
+
+    const targets = getSelectedBlueUnits();
+    if (targets.length === 0) return;
+
+    // 2. Clicked an ENEMY RED UNIT -> Attack order!
+    const clickedEnemy = findNearestEnemyUnit(clampedX, clampedZ, 'blue', 2.6 * scaleMultiplier);
+    if (clickedEnemy) {
+      pingMat.color.set('#ef4444');
+      pingRing.position.set(clickedEnemy.pos.x, clickedEnemy.pos.y + 0.25, clickedEnemy.pos.z);
+      pingTimer = 0.65;
+      for (const u of targets) assignUnitAttackUnit(u, clickedEnemy);
+      return;
+    }
+
+    // 3. Clicked a DESTRUCTIBLE RED ENEMY BUILDING -> Siege Attack order!
+    const clickedBuilding = enemyBuildings.findAtPoint(clampedX, clampedZ, 1.8);
+    if (clickedBuilding) {
+      pingMat.color.set('#ef4444');
+      pingRing.position.set(clickedBuilding.x, clickedBuilding.y + 0.25, clickedBuilding.z);
+      pingTimer = 0.65;
+      for (const u of targets) assignUnitAttackBuilding(u, clickedBuilding);
+      return;
+    }
+
+    const workers = targets.filter((u) => u.unitType === 'worker');
+
+    // 4. Clicked an incomplete Construction Site -> send workers to finish building!
+    const nearSite = construction.findNearestIncompleteSite(clampedX, clampedZ);
+    if (nearSite && workers.length > 0 && Math.hypot(nearSite.x - clampedX, nearSite.z - clampedZ) < 4.5) {
+      pingMat.color.set('#facc15');
+      pingRing.position.set(nearSite.x, nearSite.y + 0.25, nearSite.z);
+      pingTimer = 0.65;
+      for (const w of workers) assignUnitToBuildSite(w, nearSite);
+      return;
+    }
+
+    // 5. Worker resource clicks (Gold / Stone / Wood)
+    if (workers.length > 0) {
+      const nearMine = economyNodes.findNearestGoldMine(clampedX, clampedZ, 6.5);
+      if (nearMine) {
+        pingMat.color.set('#facc15');
+        pingRing.position.set(nearMine.x, nearMine.y + 0.25, nearMine.z);
+        pingTimer = 0.65;
+        activeMode = 'gold';
+        for (const u of workers) {
+          if (u.carryingKind === 'gold') sendUnitToDeliver(u, 'gold', u.carryingAmount || RESOURCE_PER_TRIP);
+          else {
+            u.carryingKind = null;
+            assignUnitToGold(u, nearMine);
+          }
+        }
+        return;
+      }
+
+      const nearStone = economyNodes.findNearestStone(clampedX, clampedZ, 4.8);
+      if (nearStone) {
+        pingMat.color.set('#cbd5e1');
+        pingRing.position.set(nearStone.x, nearStone.y + 0.25, nearStone.z);
+        pingTimer = 0.65;
+        activeMode = 'stone';
+        for (const u of workers) {
+          if (u.carryingKind === 'stone') sendUnitToDeliver(u, 'stone', u.carryingAmount || RESOURCE_PER_TRIP);
+          else {
+            u.carryingKind = null;
+            assignUnitToStone(u, nearStone);
+          }
+        }
+        return;
+      }
+
+      const clickedTree = treeManager.findNearestStandingTree(clampedX, clampedZ, -1, 8.0, ty, true);
+      if (clickedTree && Math.hypot(clickedTree.x - clampedX, clickedTree.z - clampedZ) < 4.2) {
+        pingMat.color.set('#fbbf24');
+        pingRing.position.set(clickedTree.x, clickedTree.y + 0.25, clickedTree.z);
+        pingTimer = 0.65;
+        activeMode = 'wood';
+        for (let i = 0; i < workers.length; i++) {
+          const u = workers[i];
+          if (u.carryingKind === 'wood') {
+            sendUnitToDeliver(u, 'wood', u.carryingAmount || RESOURCE_PER_TRIP);
+            continue;
+          }
+          u.carryingKind = null;
+          const t =
+            i === 0
+              ? clickedTree
+              : treeManager.findNearestStandingTree(clickedTree.x, clickedTree.z, u.id, 6.0, clickedTree.y, false) ??
+                clickedTree;
+          assignUnitToTree(u, t);
+        }
+        return;
+      }
+    }
+
+    // 6. Open ground -> Hex A* Move order in formation!
+    pingMat.color.set('#6ee7b7');
+    pingRing.position.set(clampedX, ty + 0.18, clampedZ);
+    pingTimer = 0.65;
+    for (let i = 0; i < targets.length; i++) {
+      const u = targets[i];
+      clearUnitTargets(u);
+      u.task = 'walk';
+      syncCarriedVisuals(u);
+      const ang = (i / Math.max(1, targets.length)) * Math.PI * 2;
+      const spread = targets.length > 1 ? 2.4 : 0;
+      const fx = Math.max(-map.halfMap + 4, Math.min(map.halfMap - 4, clampedX + Math.cos(ang) * spread));
+      const fz = Math.max(-map.halfMap + 4, Math.min(map.halfMap - 4, clampedZ + Math.sin(ang) * spread));
+      assignUnitPath(u, fx, fz);
+      switchUnitAnim(u, u.unitType === 'worker' ? 'walk' : 'run');
+    }
+  };
+
+  const resetStart = () => {
+    for (const u of units) {
+      if (!u.alive) continue;
+      clearUnitTargets(u);
+      u.selected = u.team === 'blue' && u.unitType === 'worker';
+      u.pos.copy(u.startPos);
+      u.moveTarget.copy(u.startPos);
+      u.pathQueue = [];
+      u.yaw = u.startYaw;
+      u.carryingKind = null;
+      u.carryingAmount = 0;
+      u.task = 'idle';
+      u.root.position.copy(u.pos);
+      u.root.rotation.y = u.yaw;
+      syncCarriedVisuals(u);
+      switchUnitAnim(u, 'idle');
+    }
+    assignInitialRoles();
+  };
+
+  assignInitialRoles();
+
+  const faceToward = (u: GameUnit, tx: number, tz: number, dt: number) => {
+    const targetYaw = Math.atan2(tx - u.pos.x, tz - u.pos.z);
+    const diff = ((targetYaw - u.yaw + Math.PI) % (Math.PI * 2)) - Math.PI;
+    const shortest = diff < -Math.PI ? diff + Math.PI * 2 : diff;
+    u.yaw += shortest * Math.min(1, dt * 12);
+  };
+
+  const moveUnitStep = (u: GameUnit, tx: number, tz: number, spd: number, dt: number) => {
+    const dx = tx - u.pos.x;
+    const dz = tz - u.pos.z;
+    const dist = Math.hypot(dx, dz);
+    if (dist < 0.05) return;
+    const step = Math.min(dist, spd * dt);
+    u.pos.x += (dx / dist) * step;
+    u.pos.z += (dz / dist) * step;
+    faceToward(u, tx, tz, dt);
+  };
+
+  return {
+    group,
+    getPositions() {
+      return units.filter((u) => u.alive && u.team === 'blue').map((u) => u.pos);
+    },
+    getUnitCount() {
+      return units.filter((u) => u.alive && u.team === 'blue').length;
+    },
+    getArmyCount() {
+      return units.filter((u) => u.alive && u.team === 'blue' && u.unitType !== 'worker').length;
+    },
+    getFoodUsed() {
+      let total = 0;
+      for (const u of units) {
+        if (u.alive && u.team === 'blue') total += u.foodCost;
+      }
+      return total;
+    },
+    getSelectedCount() {
+      return units.filter((u) => u.alive && u.team === 'blue' && u.selected).length;
+    },
+    getPrimaryPosition() {
+      const sel = units.find((u) => u.alive && u.team === 'blue' && u.selected);
+      return (sel ?? units.find((u) => u.alive && u.team === 'blue') ?? units[0]).pos;
+    },
+    getPrimaryYaw() {
+      const sel = units.find((u) => u.alive && u.team === 'blue' && u.selected);
+      return (sel ?? units.find((u) => u.alive && u.team === 'blue') ?? units[0]).yaw;
+    },
+    getMode() {
+      return activeMode;
+    },
+    setMode,
+    setUnitScaleMultiplier(mult: number) {
+      scaleMultiplier = mult;
+      for (const u of units) {
+        const typeBoost = u.unitType === 'knight' ? 1.08 : 1.0;
+        u.charObj.scale.setScalar(BASE_UNIT_SCALE * scaleMultiplier * typeBoost);
+      }
+    },
+    selectAll,
+    selectArmy,
+    selectInScreenRect,
+    spawnUnit,
+    assignWorkerToBuild,
+    commandOrSelectAt,
+    getHpBars(fowQuery) {
+      const bars: HpBarDescriptor[] = [];
+      for (const u of units) {
+        if (!u.alive) continue;
+        if (u.team === 'red' && fowQuery && fowQuery(u.pos.x, u.pos.z).visible < 0.35) continue;
+        const show =
+          u.hp < u.maxHp ||
+          u.team === 'red' ||
+          u.task === 'attack_unit' ||
+          u.task === 'attack_building';
+        if (!show) continue;
+        bars.push({
+          id: `u_${u.id}`,
+          x: u.pos.x,
+          y: u.pos.y + 2.6 * scaleMultiplier,
+          z: u.pos.z,
+          hp: u.hp,
+          maxHp: u.maxHp,
+          isEnemy: u.team === 'red',
+          isBuilding: false,
+        });
+      }
+      for (const b of enemyBuildings.buildings) {
+        if (b.destroyed) continue;
+        if (fowQuery && fowQuery(b.x, b.z).visible < 0.35) continue;
+        if (b.hp < b.maxHp || b.isKeep) {
+          bars.push({
+            id: `b_${b.id}`,
+            x: b.x,
+            y: b.y + (b.isKeep ? 11.5 : 7.5),
+            z: b.z,
+            hp: b.hp,
+            maxHp: b.maxHp,
+            isEnemy: true,
+            isBuilding: true,
+          });
+        }
+      }
+      return bars;
+    },
+    resetStart,
+    update(dt: number, elapsed: number, fowQuery) {
+      const showHalo =
+        sharedUniforms.uFogOfWarEnabled.value > 0.5 && sharedUniforms.uFogOfWarHexMode.value < 0.5;
+      const chopDur = assets.chopClip.duration || 1.0;
+      const pickDur = assets.pickaxeClip.duration || 1.0;
+      const hammerDur = assets.hammerClip.duration || 1.0;
+
+      // 1. Enemy Red Guard Towers fire arrows at nearby Blue units!
+      for (const b of enemyBuildings.buildings) {
+        if (b.destroyed || !b.isTower || b.towerCooldown > 0) continue;
+        const target = findNearestEnemyUnit(b.x, b.z, 'red', 19.5);
+        if (target) {
+          b.towerCooldown = 1.45;
+          spawnArrow(
+            new THREE.Vector3(b.x, b.y + 7.2, b.z),
+            new THREE.Vector3(target.pos.x, target.pos.y + 1.4, target.pos.z),
+            12,
+            'red',
+            target,
+            null
+          );
+        }
+      }
+
+      // 2. Update all units (Blue + Red)
+      for (let i = 0; i < units.length; i++) {
+        const u = units[i];
+        u.mixer.update(dt);
+
+        if (!u.alive) {
+          u.deathTimer -= dt;
+          if (u.deathTimer <= 0) {
+            u.root.visible = false;
+          } else if (u.deathTimer < 0.8) {
+            u.root.position.y -= dt * 1.4;
+          }
+          continue;
+        }
+
+        // Strict Fog of War visibility for enemy Red units!
+        if (u.team === 'red') {
+          const vis = fowQuery ? fowQuery(u.pos.x, u.pos.z).visible : 1.0;
+          u.root.visible = vis > 0.35;
+        }
+
+        if (u.attackCooldown > 0) u.attackCooldown = Math.max(0, u.attackCooldown - dt);
+
+        // Auto-aggro for idle soldiers & Red defenders!
+        if (u.task === 'idle' && (u.unitType !== 'worker' || u.team === 'red')) {
+          const aggroRange = u.team === 'red' ? 16.5 : 15.0;
+          const nearEnemy = findNearestEnemyUnit(u.pos.x, u.pos.z, u.team, aggroRange);
+          if (nearEnemy) {
+            assignUnitAttackUnit(u, nearEnemy);
+          } else if (u.team === 'blue' && u.unitType !== 'worker') {
+            const nearBldg = enemyBuildings.findNearestAlive(u.pos.x, u.pos.z, 14.5);
+            if (nearBldg) assignUnitAttackBuilding(u, nearBldg);
+          }
+        }
+
+        // Combat vs Enemy Unit
+        if (u.task === 'attack_unit') {
+          const foe = u.targetEnemyUnit;
+          if (!foe || !foe.alive) {
+            u.targetEnemyUnit = null;
+            const nextFoe = findNearestEnemyUnit(u.pos.x, u.pos.z, u.team, 16.5);
+            if (nextFoe) {
+              u.targetEnemyUnit = nextFoe;
+            } else if (u.team === 'blue' && u.unitType !== 'worker') {
+              const nextBldg = enemyBuildings.findNearestAlive(u.pos.x, u.pos.z, 16.0);
+              if (nextBldg) assignUnitAttackBuilding(u, nextBldg);
+              else {
+                u.task = 'idle';
+                switchUnitAnim(u, 'idle');
+              }
+            } else {
+              u.task = 'idle';
+              switchUnitAnim(u, 'idle');
+            }
+          } else {
+            const dist = Math.hypot(foe.pos.x - u.pos.x, foe.pos.z - u.pos.z);
+            if (dist > u.attackRange) {
+              switchUnitAnim(u, u.unitType === 'worker' ? 'walk' : 'run');
+              moveUnitStep(u, foe.pos.x, foe.pos.z, u.unitType === 'worker' ? WALK_SPEED : SOLDIER_SPEED, dt);
+            } else {
+              faceToward(u, foe.pos.x, foe.pos.z, dt);
+              switchUnitAnim(u, u.unitType === 'archer' ? 'bow' : 'melee');
+              if (u.attackCooldown <= 0) {
+                u.attackCooldown = u.attackInterval;
+                if (u.unitType === 'archer') {
+                  spawnArrow(
+                    new THREE.Vector3(u.pos.x, u.pos.y + 1.8 * scaleMultiplier * 0.75, u.pos.z),
+                    new THREE.Vector3(foe.pos.x, foe.pos.y + 1.3, foe.pos.z),
+                    u.attackDamage,
+                    u.team,
+                    foe,
+                    null
+                  );
+                } else {
+                  applyDamageToUnit(foe, u.attackDamage);
+                }
+              }
+            }
+          }
+        } else if (u.task === 'attack_building') {
+          // Siege vs Destructible Enemy Building!
+          const b = u.targetEnemyBuilding;
+          if (!b || b.destroyed) {
+            u.targetEnemyBuilding = null;
+            const nextFoe = findNearestEnemyUnit(u.pos.x, u.pos.z, u.team, 16.0);
+            if (nextFoe) assignUnitAttackUnit(u, nextFoe);
+            else {
+              const nextB = enemyBuildings.findNearestAlive(u.pos.x, u.pos.z, 18.0);
+              if (nextB) assignUnitAttackBuilding(u, nextB);
+              else {
+                u.task = 'idle';
+                switchUnitAnim(u, 'idle');
+              }
+            }
+          } else {
+            const distToCenter = Math.hypot(b.x - u.pos.x, b.z - u.pos.z);
+            const effRange = u.unitType === 'archer' ? u.attackRange : b.radius + 2.2;
+            if (distToCenter > effRange) {
+              const dx = u.moveTarget.x - u.pos.x;
+              const dz = u.moveTarget.z - u.pos.z;
+              const dStep = Math.hypot(dx, dz);
+              switchUnitAnim(u, u.unitType === 'worker' ? 'walk' : 'run');
+              if (dStep > 0.25) {
+                moveUnitStep(u, u.moveTarget.x, u.moveTarget.z, u.unitType === 'worker' ? WALK_SPEED : SOLDIER_SPEED, dt);
+              } else if (u.pathQueue.length > 0) {
+                const nextPt = u.pathQueue.shift()!;
+                u.moveTarget.set(nextPt.x, Math.max(WATER_Y + 0.1, map.getTerrainHeight(nextPt.x, nextPt.z)), nextPt.z);
+              } else {
+                moveUnitStep(u, b.x, b.z, u.unitType === 'worker' ? WALK_SPEED : SOLDIER_SPEED, dt);
+              }
+            } else {
+              faceToward(u, b.x, b.z, dt);
+              switchUnitAnim(u, u.unitType === 'archer' ? 'bow' : 'melee');
+              if (u.attackCooldown <= 0) {
+                u.attackCooldown = u.attackInterval;
+                if (u.unitType === 'archer') {
+                  spawnArrow(
+                    new THREE.Vector3(u.pos.x, u.pos.y + 1.6, u.pos.z),
+                    new THREE.Vector3(b.x, b.y + 2.8, b.z),
+                    u.attackDamage,
+                    u.team,
+                    null,
+                    b
+                  );
+                } else {
+                  applyDamageToBuilding(b, u.attackDamage);
+                }
+              }
+            }
+          }
+        } else if (u.task === 'picking_up') {
+          u.pickupTimer -= dt;
+          if (u.pendingLog) faceToward(u, u.pendingLog.x, u.pendingLog.z, dt);
+          if (u.pickupTimer <= 0) {
+            if (u.pendingLog) treeManager.pickupLog(u.pendingLog);
+            sendUnitToDeliver(u, 'wood', RESOURCE_PER_TRIP);
+          }
+        } else {
+          const dx = u.moveTarget.x - u.pos.x;
+          const dz = u.moveTarget.z - u.pos.z;
+          const dist = Math.hypot(dx, dz);
+
+          if (dist > 0.24) {
+            switchUnitAnim(u, u.unitType === 'worker' ? 'walk' : 'run');
+            const spd =
+              u.unitType !== 'worker' ? SOLDIER_SPEED : u.carryingKind ? CARRY_SPEED : WALK_SPEED;
+            moveUnitStep(u, u.moveTarget.x, u.moveTarget.z, spd, dt);
+
+            // Soldiers walking past an enemy auto-engage if very close (< 9m)!
+            if (u.task === 'walk' && u.team === 'blue' && u.unitType !== 'worker') {
+              const bumpEnemy = findNearestEnemyUnit(u.pos.x, u.pos.z, 'blue', 8.5);
+              if (bumpEnemy) assignUnitAttackUnit(u, bumpEnemy);
+            }
+          } else if (u.pathQueue.length > 0) {
+            const nextPt = u.pathQueue.shift()!;
+            u.moveTarget.set(
+              nextPt.x,
+              Math.max(WATER_Y + 0.1, map.getTerrainHeight(nextPt.x, nextPt.z)),
+              nextPt.z
+            );
+          } else if (u.task === 'to_build' || u.task === 'building') {
+            if (!u.targetSite || u.targetSite.completed) {
+              u.targetSite = null;
+              assignNextByRole(u, u.initialRole);
+            } else {
+              u.task = 'building';
+              syncCarriedVisuals(u);
+              switchUnitAnim(u, 'hammer');
+              faceToward(u, u.targetSite.x, u.targetSite.z, dt);
+
+              const normTime = (u.actions.hammer.time % hammerDur) / hammerDur;
+              if (u.lastSwingNormTime < 0.45 && normTime >= 0.45) {
+                spawnImpactChips(
+                  'wood',
+                  (u.pos.x + u.targetSite.x) * 0.5,
+                  u.targetSite.y + 0.4,
+                  (u.pos.z + u.targetSite.z) * 0.5,
+                  5
+                );
+              }
+              u.lastSwingNormTime = normTime;
+
+              const done = construction.advanceConstruction(u.targetSite, dt);
+              if (done) {
+                u.targetSite = null;
+                assignNextByRole(u, u.initialRole);
+              }
+            }
+          } else if (u.task === 'carrying' && u.carryingKind) {
+            const deliveredKind = u.carryingKind;
+            const deliveredAmt = u.carryingAmount || RESOURCE_PER_TRIP;
+            const dropPos =
+              deliveredKind === 'wood' ? getNearestLumberDropoff(u.pos.x, u.pos.z) : keepDropoffPos;
+            u.carryingKind = null;
+            u.carryingAmount = 0;
+            onDeliverResource?.(
+              deliveredKind,
+              deliveredAmt,
+              new THREE.Vector3(dropPos.x, dropPos.y + 3.4, dropPos.z)
+            );
+            assignNextByRole(u, deliveredKind);
+          } else if (u.task === 'to_tree' || u.task === 'chopping') {
+            if (!u.targetTree || u.targetTree.state !== 'standing') {
+              assignNextByRole(u, 'wood');
+            } else {
+              u.task = 'chopping';
+              syncCarriedVisuals(u);
+              switchUnitAnim(u, 'chop');
+              faceToward(u, u.targetTree.x, u.targetTree.z, dt);
+
+              const normTime = (u.actions.chop.time % chopDur) / chopDur;
+              if (u.lastSwingNormTime < 0.42 && normTime >= 0.42) {
+                const swingX = u.targetTree.x - u.pos.x;
+                const swingZ = u.targetTree.z - u.pos.z;
+                const res = treeManager.hitTree(u.targetTree, swingX, swingZ);
+                spawnImpactChips(
+                  'wood',
+                  (u.pos.x + u.targetTree.x) * 0.5,
+                  u.targetTree.y,
+                  (u.pos.z + u.targetTree.z) * 0.5,
+                  res.felled ? 9 : 5
+                );
+                if (res.felled && res.log) {
+                  u.targetTree = null;
+                  u.pendingLog = res.log;
+                  u.pickupTimer = 0.62;
+                  u.task = 'picking_up';
+                  switchUnitAnim(u, 'pickup');
+                }
+              }
+              u.lastSwingNormTime = normTime;
+            }
+          } else if (u.task === 'to_stone' || u.task === 'mining_stone') {
+            if (!u.targetStone || u.targetStone.remaining <= 0) {
+              assignNextByRole(u, 'stone');
+            } else {
+              u.task = 'mining_stone';
+              syncCarriedVisuals(u);
+              switchUnitAnim(u, 'pickaxe');
+              faceToward(u, u.targetStone.x, u.targetStone.z, dt);
+
+              const normTime = (u.actions.pickaxe.time % pickDur) / pickDur;
+              if (u.lastSwingNormTime < 0.45 && normTime >= 0.45) {
+                u.miningHits++;
+                spawnImpactChips(
+                  'stone',
+                  (u.pos.x + u.targetStone.x) * 0.5,
+                  u.targetStone.y,
+                  (u.pos.z + u.targetStone.z) * 0.5,
+                  6
+                );
+                if (u.miningHits >= 4) {
+                  const res = economyNodes.hitStone(u.targetStone, RESOURCE_PER_TRIP);
+                  u.miningHits = 0;
+                  if (res.harvested > 0) sendUnitToDeliver(u, 'stone', res.harvested);
+                  else assignNextByRole(u, 'stone');
+                }
+              }
+              u.lastSwingNormTime = normTime;
+            }
+          } else if (u.task === 'to_gold' || u.task === 'mining_gold') {
+            if (!u.targetMine || u.targetMine.remaining <= 0) {
+              assignNextByRole(u, 'gold');
+            } else {
+              u.task = 'mining_gold';
+              syncCarriedVisuals(u);
+              switchUnitAnim(u, 'pickaxe');
+              faceToward(u, u.targetMine.x, u.targetMine.z, dt);
+
+              const normTime = (u.actions.pickaxe.time % pickDur) / pickDur;
+              if (u.lastSwingNormTime < 0.45 && normTime >= 0.45) {
+                u.miningHits++;
+                spawnImpactChips(
+                  'gold',
+                  (u.pos.x + u.targetMine.x) * 0.5,
+                  u.targetMine.y,
+                  (u.pos.z + u.targetMine.z) * 0.5,
+                  6
+                );
+                if (u.miningHits >= 3) {
+                  const res = economyNodes.mineGold(u.targetMine, RESOURCE_PER_TRIP);
+                  u.miningHits = 0;
+                  if (res.harvested > 0) sendUnitToDeliver(u, 'gold', res.harvested);
+                  else assignNextByRole(u, 'gold');
+                }
+              }
+              u.lastSwingNormTime = normTime;
+            }
+          } else {
+            u.task = 'idle';
+            syncCarriedVisuals(u);
+            switchUnitAnim(u, 'idle');
+          }
+        }
+
+        const groundY = Math.max(WATER_Y + 0.08, map.getTerrainHeight(u.pos.x, u.pos.z));
+        u.pos.y += (groundY - u.pos.y) * Math.min(1, dt * 14);
+        u.root.position.copy(u.pos);
+        u.root.rotation.y = u.yaw;
+
+        u.selectionRing.scale.setScalar(
+          scaleMultiplier * (1.0 + Math.sin(elapsed * 4.5 + i) * 0.045)
+        );
+        u.visionRing.visible = u.team === 'blue' && showHalo;
+      }
+
+      // 3. Simulate arcing 3D arrows!
+      const nextArrowPos = new THREE.Vector3();
+      for (let i = arrows.length - 1; i >= 0; i--) {
+        const a = arrows[i];
+        a.elapsed += dt;
+        const t = Math.min(1, a.elapsed / a.duration);
+
+        // Track moving target slightly
+        if (a.targetUnit && a.targetUnit.alive) {
+          a.end.set(a.targetUnit.pos.x, a.targetUnit.pos.y + 1.3, a.targetUnit.pos.z);
+        }
+
+        const posAt = (uT: number, out: THREE.Vector3) => {
+          out.lerpVectors(a.start, a.end, uT);
+          out.y += Math.sin(uT * Math.PI) * a.arcHeight;
+        };
+        posAt(t, a.mesh.position);
+        posAt(Math.min(1, t + 0.05), nextArrowPos);
+        a.mesh.lookAt(nextArrowPos);
+
+        if (t >= 1) {
+          group.remove(a.mesh);
+          arrows.splice(i, 1);
+          if (a.targetUnit && a.targetUnit.alive) {
+            applyDamageToUnit(a.targetUnit, a.damage);
+          } else if (a.targetBuilding && !a.targetBuilding.destroyed) {
+            applyDamageToBuilding(a.targetBuilding, a.damage);
+          }
+        }
+      }
+
+      if (pingTimer > 0) {
+        pingTimer = Math.max(0, pingTimer - dt);
+        const t = 1 - pingTimer / 0.65;
+        pingRing.visible = true;
+        pingRing.scale.setScalar(0.55 + t * 2.1);
+        pingMat.opacity = (1 - t) * 0.9;
+      } else {
+        pingRing.visible = false;
+      }
+
+      for (let i = 0; i < chips.length; i++) {
+        const c = chips[i];
+        if (c.life <= 0) continue;
+        c.life -= dt;
+        if (c.life <= 0) {
+          c.mesh.visible = false;
+          continue;
+        }
+        c.vel.y -= 11.5 * dt;
+        c.mesh.position.addScaledVector(c.vel, dt);
+        c.mesh.rotation.x += c.rotVel.x * dt;
+        c.mesh.rotation.y += c.rotVel.y * dt;
+        c.mesh.rotation.z += c.rotVel.z * dt;
+        c.mesh.scale.setScalar(Math.max(0.01, (c.life / c.maxLife) * 0.95));
+      }
+    },
+  };
+}

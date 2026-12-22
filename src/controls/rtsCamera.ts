@@ -1,0 +1,238 @@
+import * as THREE from 'three';
+import { WATER_Y } from '../world/mapData';
+import type { MapCameraPreset, WorldMapData } from '../world/worldMap';
+
+export interface RTSCameraController {
+  configureForMap: (map: WorldMapData) => void;
+  focusPreset: (presetId: string) => void;
+  focusPoint: (x: number, y: number, z: number, distance?: number, yaw?: number, pitch?: number) => void;
+  panToWorld: (x: number, z: number) => void;
+  getTarget: () => THREE.Vector3;
+  getDistance: () => number;
+  getYaw: () => number;
+  update: (dt: number) => void;
+  dispose: () => void;
+}
+
+export function createRTSCamera(
+  camera: THREE.PerspectiveCamera,
+  domElement: HTMLElement
+): RTSCameraController {
+  let activePresets: MapCameraPreset[] = [];
+  let panBound = 54;
+  let maxDist = 94;
+  let sampleHeight = (_x: number, _z: number) => 2.0;
+
+  const desiredTarget = new THREE.Vector3(0, 3, 0);
+  const currentTarget = desiredTarget.clone();
+
+  let desiredDistance = 76;
+  let currentDistance = 76;
+
+  let desiredYaw = 0.34;
+  let currentYaw = 0.34;
+
+  let desiredPitch = 0.76;
+  let currentPitch = 0.76;
+
+  const MIN_DIST = 10;
+  const MIN_PITCH = 0.32;
+  const MAX_PITCH = 1.24;
+
+  const keys = new Set<string>();
+  let dragMode: 'none' | 'pan' | 'orbit' = 'none';
+  let lastX = 0;
+  let lastY = 0;
+
+  const forwardVec = new THREE.Vector3();
+  const rightVec = new THREE.Vector3();
+
+  const clampState = () => {
+    desiredTarget.x = Math.max(-panBound, Math.min(panBound, desiredTarget.x));
+    desiredTarget.z = Math.max(-panBound, Math.min(panBound, desiredTarget.z));
+    desiredDistance = Math.max(MIN_DIST, Math.min(maxDist, desiredDistance));
+    desiredPitch = Math.max(MIN_PITCH, Math.min(MAX_PITCH, desiredPitch));
+  };
+
+  const onKeyDown = (e: KeyboardEvent) => {
+    if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+    keys.add(e.code);
+  };
+
+  const onKeyUp = (e: KeyboardEvent) => {
+    keys.delete(e.code);
+  };
+
+  const onPointerDown = (e: PointerEvent) => {
+    // Left-drag is now the classic green RTS selection box; Middle-drag pans and Right-drag orbits!
+    if (e.button === 1) {
+      dragMode = 'pan';
+    } else if (e.button === 2) {
+      dragMode = 'orbit';
+    } else {
+      return;
+    }
+    lastX = e.clientX;
+    lastY = e.clientY;
+    domElement.setPointerCapture(e.pointerId);
+  };
+
+  const onPointerMove = (e: PointerEvent) => {
+    if (dragMode === 'none') return;
+    const dx = e.clientX - lastX;
+    const dy = e.clientY - lastY;
+    lastX = e.clientX;
+    lastY = e.clientY;
+
+    if (dragMode === 'pan') {
+      const panScale = currentDistance * 0.00145;
+      forwardVec.set(-Math.sin(currentYaw), 0, -Math.cos(currentYaw)).normalize();
+      rightVec.set(Math.cos(currentYaw), 0, -Math.sin(currentYaw)).normalize();
+      desiredTarget.addScaledVector(rightVec, -dx * panScale);
+      desiredTarget.addScaledVector(forwardVec, dy * panScale);
+      clampState();
+    } else if (dragMode === 'orbit') {
+      desiredYaw -= dx * 0.0062;
+      desiredPitch += dy * 0.0052;
+      clampState();
+    }
+  };
+
+  const onPointerUp = (e: PointerEvent) => {
+    dragMode = 'none';
+    if (domElement.hasPointerCapture(e.pointerId)) {
+      domElement.releasePointerCapture(e.pointerId);
+    }
+  };
+
+  const onWheel = (e: WheelEvent) => {
+    e.preventDefault();
+    const zoomStep = e.deltaY * 0.0011 * desiredDistance;
+    desiredDistance += zoomStep;
+    clampState();
+  };
+
+  const onContextMenu = (e: MouseEvent) => e.preventDefault();
+
+  window.addEventListener('keydown', onKeyDown);
+  window.addEventListener('keyup', onKeyUp);
+  domElement.addEventListener('pointerdown', onPointerDown);
+  domElement.addEventListener('pointermove', onPointerMove);
+  domElement.addEventListener('pointerup', onPointerUp);
+  domElement.addEventListener('pointercancel', onPointerUp);
+  domElement.addEventListener('wheel', onWheel, { passive: false });
+  domElement.addEventListener('contextmenu', onContextMenu);
+
+  const applyCameraTransform = () => {
+    const cosPitch = Math.cos(currentPitch);
+    const offsetX = Math.sin(currentYaw) * cosPitch * currentDistance;
+    const offsetY = Math.sin(currentPitch) * currentDistance;
+    const offsetZ = Math.cos(currentYaw) * cosPitch * currentDistance;
+
+    camera.position.set(
+      currentTarget.x + offsetX,
+      currentTarget.y + offsetY,
+      currentTarget.z + offsetZ
+    );
+    camera.lookAt(currentTarget);
+  };
+
+  const snapToPreset = (preset: MapCameraPreset) => {
+    desiredTarget.set(...preset.target);
+    currentTarget.copy(desiredTarget);
+    desiredDistance = preset.distance;
+    currentDistance = preset.distance;
+    desiredYaw = preset.yaw;
+    currentYaw = preset.yaw;
+    desiredPitch = preset.pitch;
+    currentPitch = preset.pitch;
+    clampState();
+    applyCameraTransform();
+  };
+
+  return {
+    configureForMap(map: WorldMapData) {
+      activePresets = map.cameraPresets;
+      panBound = map.halfMap - 8;
+      maxDist = map.maxCameraDist;
+      sampleHeight = map.getTerrainHeight;
+      const def = activePresets.find((p) => p.id === map.defaultCameraId) ?? activePresets[0];
+      if (def) snapToPreset(def);
+    },
+
+    focusPreset(presetId: string) {
+      const p = activePresets.find((item) => item.id === presetId);
+      if (!p) return;
+      desiredTarget.set(...p.target);
+      desiredDistance = p.distance;
+      const diff = ((p.yaw - desiredYaw + Math.PI) % (Math.PI * 2)) - Math.PI;
+      desiredYaw += diff < -Math.PI ? diff + Math.PI * 2 : diff;
+      desiredPitch = p.pitch;
+      clampState();
+    },
+
+    focusPoint(x: number, y: number, z: number, distance = 15, yaw = 0.55, pitch = 0.44) {
+      desiredTarget.set(x, y, z);
+      desiredDistance = distance;
+      const diff = ((yaw - desiredYaw + Math.PI) % (Math.PI * 2)) - Math.PI;
+      desiredYaw += diff < -Math.PI ? diff + Math.PI * 2 : diff;
+      desiredPitch = pitch;
+      clampState();
+    },
+
+    panToWorld(x: number, z: number) {
+      desiredTarget.x = x;
+      desiredTarget.z = z;
+      clampState();
+    },
+
+    getTarget() {
+      return currentTarget;
+    },
+
+    getDistance() {
+      return currentDistance;
+    },
+
+    getYaw() {
+      return currentYaw;
+    },
+
+    update(dt: number) {
+      const panSpeed = (20 + currentDistance * 0.55) * dt;
+      forwardVec.set(-Math.sin(currentYaw), 0, -Math.cos(currentYaw)).normalize();
+      rightVec.set(Math.cos(currentYaw), 0, -Math.sin(currentYaw)).normalize();
+
+      if (keys.has('KeyW') || keys.has('ArrowUp')) desiredTarget.addScaledVector(forwardVec, panSpeed);
+      if (keys.has('KeyS') || keys.has('ArrowDown')) desiredTarget.addScaledVector(forwardVec, -panSpeed);
+      if (keys.has('KeyD') || keys.has('ArrowRight')) desiredTarget.addScaledVector(rightVec, panSpeed);
+      if (keys.has('KeyA') || keys.has('ArrowLeft')) desiredTarget.addScaledVector(rightVec, -panSpeed);
+      if (keys.has('KeyQ')) desiredYaw -= 1.35 * dt;
+      if (keys.has('KeyE')) desiredYaw += 1.35 * dt;
+
+      clampState();
+
+      const groundH = Math.max(WATER_Y + 0.4, sampleHeight(desiredTarget.x, desiredTarget.z));
+      desiredTarget.y = groundH * 0.72 + 1.2;
+
+      const smooth = 1 - Math.exp(-dt * 8.5);
+      currentTarget.lerp(desiredTarget, smooth);
+      currentDistance += (desiredDistance - currentDistance) * smooth;
+      currentYaw += (desiredYaw - currentYaw) * smooth;
+      currentPitch += (desiredPitch - currentPitch) * smooth;
+
+      applyCameraTransform();
+    },
+
+    dispose() {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      domElement.removeEventListener('pointerdown', onPointerDown);
+      domElement.removeEventListener('pointermove', onPointerMove);
+      domElement.removeEventListener('pointerup', onPointerUp);
+      domElement.removeEventListener('pointercancel', onPointerUp);
+      domElement.removeEventListener('wheel', onWheel);
+      domElement.removeEventListener('contextmenu', onContextMenu);
+    },
+  };
+}

@@ -1,0 +1,906 @@
+import './style.css';
+import * as THREE from 'three/webgpu';
+import { mix, mrt, normalView, output, pass, uniform, vec4 } from 'three/tsl';
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import { bloom } from 'three/examples/jsm/tsl/display/BloomNode.js';
+import { ao } from 'three/examples/jsm/tsl/display/GTAONode.js';
+
+import { createRTSCamera } from './controls/rtsCamera';
+import { createMinimap } from './ui/minimap';
+import { createAssetBank } from './world/assets';
+import { TimeOfDayPreset, buildAtmosphere } from './world/atmosphere';
+import {
+  BUILDING_BLUEPRINTS,
+  BuildingKind,
+  ConstructionSystem,
+  createConstructionSystem,
+} from './world/construction';
+import { EconomyNodesManager } from './world/economyNodes';
+import { EffectsSystem, buildEffectsSystem } from './world/effects';
+import { EnemyBuildingsManager } from './world/enemyBuildings';
+import { FogOfWarSystem, buildFogOfWarSystem } from './world/fogOfWar';
+import { KAYKIT_TERRAIN_ASSETS, buildKayKitHexTerrain } from './world/kaykitHexTerrain';
+import {
+  LumberjackSystem,
+  ResourceKind,
+  UnitType,
+  WorkerCommandMode,
+  buildLumberjackSystem,
+} from './world/lumberjack';
+import {
+  AnimatedPart,
+  REQUIRED_ASSETS,
+  buildWorldPropsAndBuildings,
+} from './world/propsAndBuildings';
+import { TerrainResult, buildTerrain } from './world/terrain';
+import { SharedWorldUniforms, createSharedWorldUniforms } from './world/tslShaders';
+import { InteractiveTreeManager } from './world/treeManager';
+import {
+  TWISTED_MEADOWS_EXTRA_ASSETS,
+  buildTwistedMeadowsProps,
+  getTwistedMeadowsMap,
+} from './world/twistedMeadowsMap';
+import { KAYKIT_WATER_ASSETS, WaterSystem, buildWaterSystem } from './world/water';
+import { MapId, WorldMapData, getDemoValleyMap } from './world/worldMap';
+
+interface ActiveMapRuntime {
+  map: WorldMapData;
+  root: THREE.Group;
+  terrain: TerrainResult;
+  kaykitTerrain: THREE.Group;
+  water: WaterSystem;
+  mountainPinesGroup: THREE.Group;
+  animatedParts: AnimatedPart[];
+  treeManager: InteractiveTreeManager;
+  economyNodes: EconomyNodesManager;
+  enemyBuildings: EnemyBuildingsManager;
+  construction: ConstructionSystem;
+  keepDropoffPos: THREE.Vector3;
+  foodCapacity: number;
+  fogOfWar: FogOfWarSystem;
+  lumberjacks: LumberjackSystem;
+  effects: EffectsSystem;
+}
+
+async function bootstrap() {
+  const canvas = document.getElementById('scene-canvas') as HTMLCanvasElement;
+  const loadingOverlay = document.getElementById('loading-overlay') as HTMLDivElement;
+  const loadingFill = document.getElementById('loading-bar-fill') as HTMLDivElement;
+  const loadingStatus = document.getElementById('loading-status') as HTMLParagraphElement;
+  const fpsCounter = document.getElementById('fps-counter') as HTMLDivElement;
+  const mapSubtitleEl = document.getElementById('map-subtitle') as HTMLDivElement;
+  const minimapLabelEl = document.getElementById('minimap-label') as HTMLDivElement;
+  const minimapCanvas = document.getElementById('minimap-canvas') as HTMLCanvasElement;
+  const camButtonsWrap = document.getElementById('cam-buttons') as HTMLDivElement;
+  const workerLabelEl = document.getElementById('worker-label') as HTMLDivElement;
+  const resWoodEl = document.getElementById('res-wood') as HTMLSpanElement;
+  const resStoneEl = document.getElementById('res-stone') as HTMLSpanElement;
+  const resGoldEl = document.getElementById('res-gold') as HTMLSpanElement;
+  const resFoodEl = document.getElementById('res-food') as HTMLSpanElement;
+  const floatingPopupsEl = document.getElementById('floating-popups') as HTMLDivElement;
+  const selectionBoxEl = document.getElementById('selection-box') as HTMLDivElement;
+  const hpBarsLayerEl = document.getElementById('hp-bars-layer') as HTMLDivElement;
+  const hpBarDom = new Map<string, HTMLDivElement>();
+  const victoryOverlayEl = document.getElementById('victory-overlay') as HTMLDivElement;
+  const victoryTextEl = document.getElementById('victory-text') as HTMLParagraphElement;
+  const placementBannerEl = document.getElementById('placement-banner') as HTMLDivElement;
+  const armyCountBtn = document.getElementById('btn-select-army') as HTMLButtonElement;
+  const cmdPanelBuild = document.getElementById('cmd-panel-build') as HTMLDivElement;
+  const cmdPanelTrain = document.getElementById('cmd-panel-train') as HTMLDivElement;
+  const cmdTabs = document.querySelectorAll<HTMLButtonElement>('.cmd-tab[data-cmd-tab]');
+  const buildBtns = document.querySelectorAll<HTMLButtonElement>('[data-build]');
+  const trainBtns = document.querySelectorAll<HTMLButtonElement>('[data-train]');
+
+  const UNIT_COSTS: Record<UnitType, { gold: number; wood: number; food: number; requiresBarracks: boolean; label: string }> = {
+    worker: { gold: 50, wood: 0, food: 1, requiresBarracks: false, label: 'Arbetare' },
+    knight: { gold: 90, wood: 20, food: 2, requiresBarracks: true, label: 'Riddare' },
+    archer: { gold: 80, wood: 30, food: 1, requiresBarracks: true, label: 'Bågskytt' },
+  };
+
+  const resources = { wood: 100, stone: 50, gold: 250 };
+  let armyCount = 0;
+  const projVec = new THREE.Vector3();
+  const spawnFloatingPopup = (text: string, colorHex: string, worldPos: THREE.Vector3) => {
+    projVec.copy(worldPos).project(camera);
+    if (projVec.z > 1) return;
+    const sx = (projVec.x * 0.5 + 0.5) * window.innerWidth;
+    const sy = (-projVec.y * 0.5 + 0.5) * window.innerHeight;
+    const el = document.createElement('div');
+    el.className = 'float-popup';
+    el.textContent = text;
+    el.style.color = colorHex;
+    el.style.left = `${sx}px`;
+    el.style.top = `${sy}px`;
+    floatingPopupsEl.appendChild(el);
+    window.setTimeout(() => el.remove(), 1400);
+  };
+
+  const bumpEl = (el: HTMLElement) => {
+    el.classList.remove('bump');
+    void el.offsetWidth;
+    el.classList.add('bump');
+    window.setTimeout(() => el.classList.remove('bump'), 220);
+  };
+
+  const refreshEconomyUI = () => {
+    resWoodEl.textContent = String(resources.wood);
+    resStoneEl.textContent = String(resources.stone);
+    resGoldEl.textContent = String(resources.gold);
+    const foodUsed = activeRuntime ? activeRuntime.lumberjacks.getFoodUsed() : 5;
+    const foodCap = activeRuntime ? activeRuntime.foodCapacity : 12;
+    resFoodEl.textContent = `${foodUsed} / ${foodCap}`;
+    resFoodEl.style.color = foodUsed >= foodCap ? '#fca5a5' : '#fff4d2';
+    armyCount = activeRuntime ? activeRuntime.lumberjacks.getArmyCount() : 0;
+    armyCountBtn.textContent = `⚔️ Armé (${armyCount})`;
+
+    const hasBarracks = activeRuntime?.construction.hasCompletedBarracks() ?? false;
+    const placingKind = activeRuntime?.construction.getPlacingKind() ?? null;
+
+    buildBtns.forEach((btn) => {
+      const k = btn.dataset.build as BuildingKind;
+      const bp = BUILDING_BLUEPRINTS[k];
+      const canAfford = resources.wood >= bp.woodCost && resources.stone >= bp.stoneCost;
+      btn.disabled = !canAfford;
+      btn.classList.toggle('active', placingKind === k);
+    });
+
+    trainBtns.forEach((btn) => {
+      const ut = btn.dataset.train as UnitType;
+      const c = UNIT_COSTS[ut];
+      const hasFood = foodUsed + c.food <= foodCap;
+      const canAfford = resources.gold >= c.gold && resources.wood >= c.wood;
+      const techOk = !c.requiresBarracks || hasBarracks;
+      btn.disabled = !hasFood || !canAfford || !techOk;
+      if (!techOk) {
+        btn.title = 'Bygg en Kasern först för att träna soldater!';
+      } else if (!hasFood) {
+        btn.title = 'Fullt i Mat-kapacitet! Bygg en Väderkvarn (+6 Mat).';
+      } else {
+        btn.title = `Träna ${c.label}`;
+      }
+    });
+
+    if (placingKind) {
+      const bp = BUILDING_BLUEPRINTS[placingKind];
+      placementBannerEl.textContent = `Placerar ${bp.name} — Vänsterklick: Bygg · Högerklick / Esc: Avbryt`;
+      placementBannerEl.classList.remove('hidden');
+    } else {
+      placementBannerEl.classList.add('hidden');
+    }
+  };
+
+  const setCommandTab = (tab: 'build' | 'train') => {
+    cmdTabs.forEach((t) => t.classList.toggle('active', t.dataset.cmdTab === tab));
+    cmdPanelBuild.classList.toggle('hidden', tab !== 'build');
+    cmdPanelTrain.classList.toggle('hidden', tab !== 'train');
+  };
+
+  const addResource = (kind: ResourceKind, amount: number, worldPos: THREE.Vector3) => {
+    resources[kind] += amount;
+    if (kind === 'wood') {
+      bumpEl(resWoodEl);
+      spawnFloatingPopup(`+${amount} 🪵`, '#bbf7d0', worldPos);
+    } else if (kind === 'stone') {
+      bumpEl(resStoneEl);
+      spawnFloatingPopup(`+${amount} 🪨`, '#e2e8f0', worldPos);
+    } else {
+      bumpEl(resGoldEl);
+      spawnFloatingPopup(`+${amount} 🪙`, '#fde047', worldPos);
+    }
+    refreshEconomyUI();
+  };
+
+  // 1. WebGPU Renderer setup (automatic WebGL2 fallback if browser lacks WebGPU)
+  const renderer = new THREE.WebGPURenderer({
+    canvas,
+    antialias: true,
+    powerPreference: 'high-performance',
+  });
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  renderer.toneMapping = THREE.NeutralToneMapping;
+  renderer.toneMappingExposure = 0.94;
+  renderer.outputColorSpace = THREE.SRGBColorSpace;
+  await renderer.init();
+
+  const isWebGPU = Boolean((renderer.backend as { isWebGPUBackend?: boolean })?.isWebGPUBackend);
+  const backendLabel = isWebGPU ? 'WebGPU' : 'WebGL2';
+
+  const scene = new THREE.Scene();
+
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  const envTex = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+  scene.environment = envTex;
+  scene.environmentIntensity = 0.10;
+  pmrem.dispose();
+
+  const camera = new THREE.PerspectiveCamera(44, window.innerWidth / window.innerHeight, 0.5, 620);
+  const rtsCamera = createRTSCamera(camera, canvas);
+
+  // Shared live TSL shader uniforms & persistent FoW texture synchronized across terrain, buildings, foliage, water & units
+  const sharedUniforms: SharedWorldUniforms = createSharedWorldUniforms();
+
+  // 2. Build Atmosphere & Clickable RTS Minimap
+  const atmosphere = buildAtmosphere(scene, sharedUniforms);
+  const minimap = createMinimap(minimapCanvas, (wx, wz) => {
+    rtsCamera.panToWorld(wx, wz);
+  });
+
+  // 3. Load all KayKit Assets once (Demo + Twisted Meadows buildings, tiles, water, roads, nature)
+  const assetBank = createAssetBank(sharedUniforms);
+  const allAssets = [
+    ...REQUIRED_ASSETS,
+    ...TWISTED_MEADOWS_EXTRA_ASSETS,
+    ...KAYKIT_TERRAIN_ASSETS,
+    ...KAYKIT_WATER_ASSETS,
+  ];
+  await assetBank.loadAll(allAssets, (loaded, total) => {
+    const pct = Math.round((loaded / total) * 100);
+    loadingFill.style.width = `${pct}%`;
+    loadingStatus.textContent = `Laddar KayKit-modeller (${loaded}/${total})…`;
+  });
+
+  // 4. Shared UI State
+  let activeTerrainStyle: 'custom' | 'kaykit' = 'custom';
+  let activeRuntime: ActiveMapRuntime | null = null;
+  let fowEnabled = true;
+  let activeUnitScale = 1.5;
+
+  const unitButtons = document.querySelectorAll<HTMLButtonElement>('#unit-buttons .cam-btn');
+  const syncSelectionUI = (selCount: number, totalCount: number) => {
+    workerLabelEl.textContent = `Enheter (${selCount}/${totalCount} valda)`;
+  };
+
+  const applyTerrainStyle = (style: 'custom' | 'kaykit') => {
+    activeTerrainStyle = style;
+    if (!activeRuntime) return;
+    const useKayKit = style === 'kaykit';
+    activeRuntime.terrain.group.visible = !useKayKit;
+    activeRuntime.kaykitTerrain.visible = useKayKit;
+    activeRuntime.mountainPinesGroup.visible = !useKayKit;
+    activeRuntime.water.setPaletteMode(style);
+  };
+
+  const rebuildCameraButtons = (map: WorldMapData) => {
+    camButtonsWrap.innerHTML = '';
+    for (const preset of map.cameraPresets) {
+      const btn = document.createElement('button');
+      btn.className = `cam-btn${preset.id === map.defaultCameraId ? ' active' : ''}`;
+      btn.dataset.cam = preset.id;
+      btn.textContent = preset.label;
+      btn.addEventListener('click', () => {
+        rtsCamera.focusPreset(preset.id);
+        camButtonsWrap.querySelectorAll('.cam-btn').forEach((b) => b.classList.toggle('active', b === btn));
+      });
+      camButtonsWrap.appendChild(btn);
+    }
+  };
+
+  const loadMap = async (mapId: MapId) => {
+    const map: WorldMapData = mapId === 'twisted_meadows' ? getTwistedMeadowsMap() : getDemoValleyMap();
+
+    // Dispose previous map cleanly
+    if (activeRuntime) {
+      scene.remove(activeRuntime.root);
+      activeRuntime.fogOfWar.dispose();
+      activeRuntime = null;
+    }
+
+    sharedUniforms.uMapSize.value = map.mapSize;
+    atmosphere.setMapScale(map.shadowExtent);
+    rtsCamera.configureForMap(map);
+
+    const root = new THREE.Group();
+    root.name = `WorldRoot_${map.id}`;
+
+    const terrain = buildTerrain(sharedUniforms, map);
+    root.add(terrain.group);
+
+    const water = buildWaterSystem(assetBank, sharedUniforms, map);
+    root.add(water.group);
+
+    const kaykitTerrain = buildKayKitHexTerrain(assetBank, sharedUniforms, map);
+    root.add(kaykitTerrain);
+
+    const worldProps =
+      map.id === 'twisted_meadows'
+        ? buildTwistedMeadowsProps(assetBank, map, sharedUniforms)
+        : buildWorldPropsAndBuildings(assetBank, sharedUniforms);
+    root.add(worldProps.group);
+
+    const fogOfWar = buildFogOfWarSystem(map, sharedUniforms.fowTexture);
+    fogOfWar.setEnabled(fowEnabled);
+    sharedUniforms.uFogOfWarEnabled.value = fowEnabled ? 1.0 : 0.0;
+
+    resources.wood = 100;
+    resources.stone = 50;
+    resources.gold = 250;
+    armyCount = 0;
+    victoryOverlayEl.classList.add('hidden');
+    hpBarsLayerEl.innerHTML = '';
+    hpBarDom.clear();
+
+    const construction = createConstructionSystem(
+      assetBank,
+      map,
+      worldProps.animatedParts,
+      (site, bp) => {
+        fogOfWar.addStaticVisionSource({
+          x: site.x,
+          z: site.z,
+          y: site.y + 3.5,
+          radius: bp.visionRadius,
+        });
+        if (activeRuntime && bp.foodBonus > 0) {
+          activeRuntime.foodCapacity += bp.foodBonus;
+          bumpEl(resFoodEl);
+        }
+        const msg = bp.foodBonus > 0 ? `${bp.name} klar! +${bp.foodBonus} 🌾` : `${bp.name} klar!`;
+        spawnFloatingPopup(msg, '#86efac', new THREE.Vector3(site.x, site.y + 4.0, site.z));
+        refreshEconomyUI();
+      }
+    );
+    root.add(construction.group);
+
+    const lumberjacks = await buildLumberjackSystem(
+      assetBank,
+      sharedUniforms,
+      map,
+      worldProps.treeManager,
+      worldProps.economyNodes,
+      worldProps.enemyBuildings,
+      construction,
+      worldProps.lumberDropoffPos,
+      worldProps.keepDropoffPos,
+      syncSelectionUI,
+      addResource,
+      (destroyedBldg) => {
+        resources.gold += destroyedBldg.bountyGold;
+        bumpEl(resGoldEl);
+        spawnFloatingPopup(
+          `${destroyedBldg.name} förstörd! +${destroyedBldg.bountyGold} 🪙`,
+          '#fde047',
+          new THREE.Vector3(destroyedBldg.x, destroyedBldg.y + 5.0, destroyedBldg.z)
+        );
+        refreshEconomyUI();
+        if (destroyedBldg.isKeep) {
+          victoryTextEl.textContent = `${destroyedBldg.name} har fallit i ruiner – du vann slaget om ${map.name}!`;
+          victoryOverlayEl.classList.remove('hidden');
+        }
+      },
+      (bountyGold, worldPos) => {
+        resources.gold += bountyGold;
+        bumpEl(resGoldEl);
+        spawnFloatingPopup(`+${bountyGold} 🪙`, '#fde047', worldPos);
+        refreshEconomyUI();
+      }
+    );
+    root.add(lumberjacks.group);
+    lumberjacks.setUnitScaleMultiplier(activeUnitScale);
+    fogOfWar.setDynamicVisionPositions(lumberjacks.getPositions());
+
+    const effects = buildEffectsSystem(
+      worldProps.chimneyPositions,
+      worldProps.torchAnchors,
+      worldProps.windowGlowMeshes,
+      sharedUniforms,
+      map
+    );
+    root.add(effects.group);
+
+    scene.add(root);
+
+    activeRuntime = {
+      map,
+      root,
+      terrain,
+      kaykitTerrain,
+      water,
+      mountainPinesGroup: worldProps.mountainPinesGroup,
+      animatedParts: worldProps.animatedParts,
+      treeManager: worldProps.treeManager,
+      economyNodes: worldProps.economyNodes,
+      enemyBuildings: worldProps.enemyBuildings,
+      construction,
+      keepDropoffPos: worldProps.keepDropoffPos,
+      foodCapacity: worldProps.foodCapacity,
+      fogOfWar,
+      lumberjacks,
+      effects,
+    };
+
+    refreshEconomyUI();
+
+    applyTerrainStyle(activeTerrainStyle);
+    minimap.setMap(map);
+    rebuildCameraButtons(map);
+    mapSubtitleEl.textContent = map.subtitle;
+    minimapLabelEl.textContent = `${map.name} · ${map.mapSize}×${map.mapSize} m`;
+  };
+
+  loadingStatus.textContent = 'Bygger Twisted Meadows (220×220 m) & 3 skogshuggare…';
+  await loadMap('twisted_meadows');
+
+  // 5. Node-Based WebGPU Post-Processing Pipeline: Scene Pass -> Half-Res GTAO -> Subtle Bloom
+  const postProcessing = new THREE.PostProcessing(renderer);
+  const scenePass = pass(scene, camera);
+  scenePass.setMRT(
+    mrt({
+      output,
+      normal: normalView,
+    })
+  );
+  const scenePassColor = scenePass.getTextureNode('output');
+  const scenePassNormal = scenePass.getTextureNode('normal');
+  const scenePassDepth = scenePass.getTextureNode('depth');
+
+  const aoPass = ao(scenePassDepth, scenePassNormal, camera);
+  aoPass.resolutionScale = 0.5;
+  aoPass.radius.value = 0.82;
+  aoPass.distanceExponent.value = 1.7;
+  aoPass.thickness.value = 1.4;
+  aoPass.scale.value = 1.2;
+  aoPass.samples.value = 12;
+
+  const uAoBlend = uniform(0.76);
+  const aoFactor = mix(1.0, aoPass.getTextureNode().r, uAoBlend);
+  const colorWithAo = vec4(scenePassColor.rgb.mul(aoFactor), scenePassColor.a);
+
+  const bloomPass = bloom(colorWithAo, 0.08, 0.50, 0.92);
+  postProcessing.outputNode = colorWithAo.add(bloomPass);
+
+  // 6. Wire Interactive HUD Controls
+  let bloomEnabled = true;
+  let cloudsEnabled = true;
+
+  const mapButtons = document.querySelectorAll<HTMLButtonElement>('#map-buttons .cam-btn');
+  mapButtons.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const targetId = btn.dataset.map as MapId;
+      if (activeRuntime?.map.id === targetId) return;
+      mapButtons.forEach((b) => b.classList.toggle('active', b === btn));
+      void loadMap(targetId);
+    });
+  });
+
+  const todButtons = document.querySelectorAll<HTMLButtonElement>('#tod-buttons .tod-btn');
+  todButtons.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const preset = btn.dataset.tod as TimeOfDayPreset;
+      atmosphere.setPreset(preset);
+      todButtons.forEach((b) => b.classList.toggle('active', b === btn));
+    });
+  });
+
+  const terrainButtons = document.querySelectorAll<HTMLButtonElement>('#terrain-buttons .cam-btn');
+  terrainButtons.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const style = btn.dataset.terrain as 'custom' | 'kaykit';
+      applyTerrainStyle(style);
+      terrainButtons.forEach((b) => b.classList.toggle('active', b === btn));
+    });
+  });
+
+  const ssaoToggle = document.getElementById('toggle-ssao') as HTMLInputElement;
+  ssaoToggle.addEventListener('change', () => {
+    uAoBlend.value = ssaoToggle.checked ? 0.76 : 0.0;
+  });
+
+  const bloomToggle = document.getElementById('toggle-bloom') as HTMLInputElement;
+  bloomToggle.addEventListener('change', () => {
+    bloomEnabled = bloomToggle.checked;
+    bloomPass.strength.value = bloomEnabled ? atmosphere.current.bloomStrength : 0;
+  });
+
+  const cloudsToggle = document.getElementById('toggle-clouds') as HTMLInputElement;
+  cloudsToggle.addEventListener('change', () => {
+    cloudsEnabled = cloudsToggle.checked;
+    atmosphere.setCloudsVisible(cloudsEnabled);
+  });
+
+  // Worker resource assignment, select-all & camera focus controls
+  unitButtons.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      if (!activeRuntime) return;
+      const mode = btn.dataset.unitMode as WorkerCommandMode;
+      activeRuntime.lumberjacks.setMode(mode);
+    });
+  });
+
+  document.getElementById('btn-select-all')?.addEventListener('click', () => {
+    activeRuntime?.lumberjacks.selectAll();
+  });
+
+  document.getElementById('btn-focus-unit')?.addEventListener('click', () => {
+    if (!activeRuntime) return;
+    const p = activeRuntime.lumberjacks.getPrimaryPosition();
+    rtsCamera.focusPoint(p.x, p.y + 1.0, p.z, 15.0, activeRuntime.lumberjacks.getPrimaryYaw() - 1.15, 0.46);
+    camButtonsWrap.querySelectorAll('.cam-btn').forEach((b) => b.classList.remove('active'));
+  });
+
+  const unitScaleButtons = document.querySelectorAll<HTMLButtonElement>('#unit-scale-buttons .cam-btn');
+  unitScaleButtons.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const mult = Number(btn.dataset.unitScale || '1.5');
+      activeUnitScale = mult;
+      activeRuntime?.lumberjacks.setUnitScaleMultiplier(mult);
+      unitScaleButtons.forEach((b) => b.classList.toggle('active', b === btn));
+    });
+  });
+
+  // Fog of War HUD controls
+  const fowToggle = document.getElementById('toggle-fow') as HTMLInputElement;
+  fowToggle.addEventListener('change', () => {
+    fowEnabled = fowToggle.checked;
+    sharedUniforms.uFogOfWarEnabled.value = fowEnabled ? 1.0 : 0.0;
+    activeRuntime?.fogOfWar.setEnabled(fowEnabled);
+  });
+
+  const fowShapeButtons = document.querySelectorAll<HTMLButtonElement>('#fow-shape-buttons .cam-btn');
+  fowShapeButtons.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const shape = btn.dataset.fowShape;
+      sharedUniforms.uFogOfWarHexMode.value = shape === 'hex' ? 2.0 : shape === 'soft-hex' ? 1.0 : 0.0;
+      fowShapeButtons.forEach((b) => b.classList.toggle('active', b === btn));
+    });
+  });
+
+  document.getElementById('btn-fow-reset')?.addEventListener('click', () => {
+    if (!activeRuntime) return;
+    activeRuntime.lumberjacks.resetStart();
+    activeRuntime.fogOfWar.resetStartVision();
+    activeRuntime.fogOfWar.setDynamicVisionPositions(activeRuntime.lumberjacks.getPositions());
+  });
+  document.getElementById('btn-fow-reveal')?.addEventListener('click', () => {
+    activeRuntime?.fogOfWar.revealAllExplored();
+  });
+
+  // Command Card (Build & Train) controls
+  cmdTabs.forEach((tabBtn) => {
+    tabBtn.addEventListener('click', () => {
+      const t = tabBtn.dataset.cmdTab as 'build' | 'train';
+      activeRuntime?.construction.cancelPlacement();
+      setCommandTab(t);
+      refreshEconomyUI();
+    });
+  });
+
+  armyCountBtn.addEventListener('click', () => {
+    activeRuntime?.lumberjacks.selectArmy();
+  });
+
+  buildBtns.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      if (!activeRuntime) return;
+      const kind = btn.dataset.build as BuildingKind;
+      const bp = BUILDING_BLUEPRINTS[kind];
+      if (resources.wood < bp.woodCost || resources.stone < bp.stoneCost) return;
+      if (activeRuntime.construction.getPlacingKind() === kind) {
+        activeRuntime.construction.cancelPlacement();
+      } else {
+        activeRuntime.construction.startPlacement(kind);
+      }
+      refreshEconomyUI();
+    });
+  });
+
+  trainBtns.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      if (!activeRuntime) return;
+      const ut = btn.dataset.train as UnitType;
+      const c = UNIT_COSTS[ut];
+      const foodUsed = activeRuntime.lumberjacks.getFoodUsed();
+      if (foodUsed + c.food > activeRuntime.foodCapacity) return;
+      if (resources.gold < c.gold || resources.wood < c.wood) return;
+      if (c.requiresBarracks && !activeRuntime.construction.hasCompletedBarracks()) return;
+
+      const spawnPt =
+        ut === 'worker'
+          ? activeRuntime.keepDropoffPos
+          : activeRuntime.construction.getBarracksSpawnPoint();
+      if (!spawnPt) return;
+
+      resources.gold -= c.gold;
+      resources.wood -= c.wood;
+      activeRuntime.lumberjacks.spawnUnit(ut, spawnPt.x, spawnPt.z);
+      if (ut !== 'worker') armyCount++;
+      spawnFloatingPopup(`${c.label} tränad!`, '#93c5fd', new THREE.Vector3(spawnPt.x, spawnPt.y + 3.2, spawnPt.z));
+      refreshEconomyUI();
+    });
+  });
+
+  // Victory overlay actions
+  document.getElementById('btn-victory-continue')?.addEventListener('click', () => {
+    victoryOverlayEl.classList.add('hidden');
+  });
+  document.getElementById('btn-victory-restart')?.addEventListener('click', () => {
+    victoryOverlayEl.classList.add('hidden');
+    if (activeRuntime) void loadMap(activeRuntime.map.id);
+  });
+
+  // Left-drag Green RTS Selection Box + Click to select / command / place buildings!
+  const raycaster = new THREE.Raycaster();
+  const pointerNdc = new THREE.Vector2();
+  let pointerDownX = 0;
+  let pointerDownY = 0;
+  let pointerDownBtn = -1;
+  let isBoxSelecting = false;
+
+  const raycastTerrain = (clientX: number, clientY: number): THREE.Vector3 | null => {
+    if (!activeRuntime) return null;
+    const rect = canvas.getBoundingClientRect();
+    pointerNdc.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+    pointerNdc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+    raycaster.setFromCamera(pointerNdc, camera);
+    const targets: THREE.Object3D[] = [
+      activeRuntime.terrain.terrainMesh,
+      activeRuntime.water.group,
+      activeRuntime.kaykitTerrain,
+    ];
+    const hits = raycaster.intersectObjects(targets, true);
+    return hits.length > 0 ? hits[0].point : null;
+  };
+
+  canvas.addEventListener('pointermove', (e) => {
+    if (!activeRuntime) return;
+    if (activeRuntime.construction.isPlacing()) {
+      const pt = raycastTerrain(e.clientX, e.clientY);
+      if (pt) {
+        activeRuntime.construction.updateGhostAtWorld(pt.x, pt.z, activeRuntime.fogOfWar);
+      }
+      return;
+    }
+
+    if (pointerDownBtn === 0) {
+      const moved = Math.hypot(e.clientX - pointerDownX, e.clientY - pointerDownY);
+      if (moved > 8) {
+        isBoxSelecting = true;
+        const left = Math.min(pointerDownX, e.clientX);
+        const top = Math.min(pointerDownY, e.clientY);
+        const width = Math.abs(e.clientX - pointerDownX);
+        const height = Math.abs(e.clientY - pointerDownY);
+        selectionBoxEl.style.left = `${left}px`;
+        selectionBoxEl.style.top = `${top}px`;
+        selectionBoxEl.style.width = `${width}px`;
+        selectionBoxEl.style.height = `${height}px`;
+        selectionBoxEl.classList.remove('hidden');
+      }
+    }
+  });
+
+  canvas.addEventListener('pointerdown', (e) => {
+    pointerDownX = e.clientX;
+    pointerDownY = e.clientY;
+    pointerDownBtn = e.button;
+    isBoxSelecting = false;
+  });
+  canvas.addEventListener('pointerup', (e) => {
+    const btn = pointerDownBtn;
+    pointerDownBtn = -1;
+    if (isBoxSelecting) {
+      isBoxSelecting = false;
+      selectionBoxEl.classList.add('hidden');
+      if (activeRuntime && btn === 0) {
+        const minX = Math.min(pointerDownX, e.clientX);
+        const minY = Math.min(pointerDownY, e.clientY);
+        const maxX = Math.max(pointerDownX, e.clientX);
+        const maxY = Math.max(pointerDownY, e.clientY);
+        activeRuntime.lumberjacks.selectInScreenRect(
+          minX,
+          minY,
+          maxX,
+          maxY,
+          camera,
+          window.innerWidth,
+          window.innerHeight
+        );
+      }
+      return;
+    }
+
+    if ((btn !== 0 && btn !== 2) || !activeRuntime) return;
+    const moved = Math.hypot(e.clientX - pointerDownX, e.clientY - pointerDownY);
+    if (moved > 6) return;
+
+    if (activeRuntime.construction.isPlacing()) {
+      if (btn === 2) {
+        activeRuntime.construction.cancelPlacement();
+        refreshEconomyUI();
+        return;
+      }
+      const pt = raycastTerrain(e.clientX, e.clientY);
+      if (pt) {
+        const valid = activeRuntime.construction.updateGhostAtWorld(pt.x, pt.z, activeRuntime.fogOfWar);
+        const kind = activeRuntime.construction.getPlacingKind();
+        if (valid && kind) {
+          const bp = BUILDING_BLUEPRINTS[kind];
+          if (resources.wood >= bp.woodCost && resources.stone >= bp.stoneCost) {
+            const site = activeRuntime.construction.confirmPlacement();
+            if (site) {
+              resources.wood -= bp.woodCost;
+              resources.stone -= bp.stoneCost;
+              activeRuntime.lumberjacks.assignWorkerToBuild(site);
+              const costLabel =
+                bp.stoneCost > 0 ? `-${bp.woodCost}🪵 -${bp.stoneCost}🪨` : `-${bp.woodCost}🪵`;
+              spawnFloatingPopup(costLabel, '#fca5a5', new THREE.Vector3(site.x, site.y + 3.0, site.z));
+              refreshEconomyUI();
+            }
+          }
+        }
+      }
+      return;
+    }
+
+    const pt = raycastTerrain(e.clientX, e.clientY);
+    if (!pt) return;
+
+    if (btn === 0) {
+      const hitBldg = activeRuntime.construction.hitTestCompletedBuilding(pt.x, pt.z);
+      const hitKeep =
+        Math.hypot(pt.x - activeRuntime.keepDropoffPos.x, pt.z - activeRuntime.keepDropoffPos.z) < 5.5;
+      if (hitKeep || hitBldg === 'barracks') {
+        setCommandTab('train');
+        refreshEconomyUI();
+        return;
+      }
+    }
+
+    activeRuntime.lumberjacks.commandOrSelectAt(pt.x, pt.z, btn === 2);
+  });
+
+  // Keyboard shortcuts 1-5 + Escape to cancel building placement
+  window.addEventListener('keydown', (e) => {
+    if (!activeRuntime) return;
+    if (e.code === 'Escape' && activeRuntime.construction.isPlacing()) {
+      activeRuntime.construction.cancelPlacement();
+      refreshEconomyUI();
+      return;
+    }
+    if (e.code === 'Digit5') {
+      const p = activeRuntime.lumberjacks.getPrimaryPosition();
+      rtsCamera.focusPoint(p.x, p.y + 1.0, p.z, 15.0, activeRuntime.lumberjacks.getPrimaryYaw() - 1.15, 0.46);
+      camButtonsWrap.querySelectorAll('.cam-btn').forEach((b) => b.classList.remove('active'));
+      return;
+    }
+    const idx = ['Digit1', 'Digit2', 'Digit3', 'Digit4'].indexOf(e.code);
+    if (idx >= 0 && activeRuntime.map.cameraPresets[idx]) {
+      const preset = activeRuntime.map.cameraPresets[idx];
+      rtsCamera.focusPreset(preset.id);
+      camButtonsWrap
+        .querySelectorAll<HTMLButtonElement>('.cam-btn')
+        .forEach((b) => b.classList.toggle('active', b.dataset.cam === preset.id));
+    }
+  });
+
+  window.addEventListener('resize', () => {
+    const w = window.innerWidth;
+    const h = window.innerHeight;
+    camera.aspect = w / h;
+    camera.updateProjectionMatrix();
+    renderer.setSize(w, h);
+  });
+
+  loadingFill.style.width = '100%';
+  requestAnimationFrame(() => {
+    loadingOverlay.classList.add('hidden');
+  });
+
+  // 7. Main Animation Loop
+  let lastTime = performance.now();
+  let elapsed = 0;
+  let frameCount = 0;
+  let fpsTimer = 0;
+
+  const tick = (now: number) => {
+    requestAnimationFrame(tick);
+    const dt = Math.min(0.05, (now - lastTime) / 1000);
+    lastTime = now;
+    elapsed += dt;
+
+    sharedUniforms.uTime.value = elapsed;
+    sharedUniforms.uCloudStrength.value = cloudsEnabled
+      ? 1.0 - atmosphere.current.nightFactor * 0.65
+      : 0.0;
+
+    rtsCamera.update(dt);
+    atmosphere.update(dt, elapsed);
+
+    const cur = atmosphere.current;
+    renderer.toneMappingExposure = cur.exposure;
+    scene.environmentIntensity = 0.10 * (1 - cur.nightFactor * 0.55);
+    bloomPass.strength.value = bloomEnabled ? cur.bloomStrength : 0;
+
+    if (activeRuntime) {
+      activeRuntime.water.updateLighting({
+        sunDir: cur.sunDir,
+        sunColor: cur.sunColor,
+        skyTop: cur.skyTop,
+        skyHorizon: cur.skyHorizon,
+        fogColor: cur.fogColor,
+        fogDensity: cur.fogDensity,
+        nightFactor: cur.nightFactor,
+      });
+      activeRuntime.water.update(dt, elapsed);
+      activeRuntime.treeManager.update(dt);
+      activeRuntime.economyNodes.update(dt);
+      activeRuntime.enemyBuildings.update(dt);
+      activeRuntime.construction.update(dt);
+      const fowQuery = activeRuntime.fogOfWar.isEnabled()
+        ? activeRuntime.fogOfWar.getVisibilityAt
+        : undefined;
+      activeRuntime.lumberjacks.update(dt, elapsed, fowQuery);
+      const unitPositions = activeRuntime.lumberjacks.getPositions();
+      activeRuntime.fogOfWar.setDynamicVisionPositions(unitPositions);
+      activeRuntime.fogOfWar.update(dt);
+      activeRuntime.effects.update(dt, elapsed, cur.nightFactor, fowQuery);
+
+      // Sync projected 3D HP bars cleanly (reuses DOM nodes by ID for zero GC churn!)
+      const bars = activeRuntime.lumberjacks.getHpBars(fowQuery);
+      const activeIds = new Set<string>();
+      for (const b of bars) {
+        projVec.set(b.x, b.y, b.z).project(camera);
+        if (projVec.z > 1) continue;
+        const sx = (projVec.x * 0.5 + 0.5) * window.innerWidth;
+        const sy = (-projVec.y * 0.5 + 0.5) * window.innerHeight;
+        if (sx < -40 || sx > window.innerWidth + 40 || sy < -40 || sy > window.innerHeight + 40) continue;
+
+        activeIds.add(b.id);
+        let el = hpBarDom.get(b.id);
+        if (!el) {
+          el = document.createElement('div');
+          el.className = `hp-bar${b.isEnemy ? ' enemy' : ''}${b.isBuilding ? ' building' : ''}`;
+          const fill = document.createElement('div');
+          fill.className = 'hp-fill';
+          el.appendChild(fill);
+          hpBarsLayerEl.appendChild(el);
+          hpBarDom.set(b.id, el);
+        }
+        el.style.left = `${sx}px`;
+        el.style.top = `${sy}px`;
+        const fillEl = el.firstElementChild as HTMLDivElement;
+        fillEl.style.width = `${Math.max(0, Math.min(100, (b.hp / b.maxHp) * 100))}%`;
+      }
+      for (const [id, el] of hpBarDom.entries()) {
+        if (!activeIds.has(id)) {
+          el.remove();
+          hpBarDom.delete(id);
+        }
+      }
+
+      for (const part of activeRuntime.animatedParts) {
+        part.mesh.rotation[part.axis] += part.speed * dt;
+      }
+
+      minimap.update(
+        activeRuntime.fogOfWar,
+        unitPositions,
+        rtsCamera.getTarget(),
+        rtsCamera.getDistance()
+      );
+    }
+
+    postProcessing.render();
+
+    frameCount++;
+    fpsTimer += dt;
+    if (fpsTimer >= 0.4) {
+      const fps = Math.round(frameCount / fpsTimer);
+      const sz = activeRuntime?.map.mapSize ?? 220;
+      fpsCounter.textContent = `${fps} FPS · ${backendLabel} · ${sz}×${sz} m`;
+      frameCount = 0;
+      fpsTimer = 0;
+    }
+  };
+
+  requestAnimationFrame(tick);
+}
+
+bootstrap().catch((err) => {
+  console.error('Failed to bootstrap Crownfall:', err);
+  const status = document.getElementById('loading-status');
+  if (status) {
+    status.textContent = `Fel vid laddning: ${String(err)}`;
+  }
+});
