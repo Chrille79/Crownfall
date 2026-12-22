@@ -37,8 +37,8 @@ export interface EnemyBuildingsManager {
     bountyGold?: number;
     mesh: THREE.Object3D;
   }) => EnemyBuilding;
-  findAtPoint: (x: number, z: number, extraPad?: number) => EnemyBuilding | null;
-  findNearestAlive: (x: number, z: number, maxDist?: number) => EnemyBuilding | null;
+  findAtPoint: (x: number, z: number, extraPad?: number, accept?: (b: EnemyBuilding) => boolean) => EnemyBuilding | null;
+  findNearestAlive: (x: number, z: number, maxDist?: number, accept?: (b: EnemyBuilding) => boolean) => EnemyBuilding | null;
   damageBuilding: (b: EnemyBuilding, damage: number) => { destroyedNow: boolean };
   update: (dt: number) => void;
 }
@@ -78,13 +78,13 @@ export function createEnemyBuildingsManager(bank: AssetBank): EnemyBuildingsMana
       return b;
     },
 
-    findAtPoint(x, z, extraPad = 1.4) {
+    findAtPoint(x, z, extraPad = 1.4, accept) {
       let best: EnemyBuilding | null = null;
       let bestDist = Infinity;
       for (const b of buildings) {
         if (b.destroyed) continue;
         const d = Math.hypot(b.x - x, b.z - z);
-        if (d <= b.radius + extraPad && d < bestDist) {
+        if (d <= b.radius + extraPad && d < bestDist && (!accept || accept(b))) {
           bestDist = d;
           best = b;
         }
@@ -92,7 +92,7 @@ export function createEnemyBuildingsManager(bank: AssetBank): EnemyBuildingsMana
       return best;
     },
 
-    findNearestAlive(x, z, maxDist = Infinity) {
+    findNearestAlive(x, z, maxDist = Infinity, accept) {
       let best: EnemyBuilding | null = null;
       let bestDistSq = maxDist * maxDist;
       for (const b of buildings) {
@@ -100,7 +100,7 @@ export function createEnemyBuildingsManager(bank: AssetBank): EnemyBuildingsMana
         const dx = b.x - x;
         const dz = b.z - z;
         const dSq = dx * dx + dz * dz;
-        if (dSq < bestDistSq) {
+        if (dSq < bestDistSq && (!accept || accept(b))) {
           bestDistSq = dSq;
           best = b;
         }

@@ -52,7 +52,15 @@ export interface TreeTarget {
   z: number;
 }
 
+/** Footprint of a structure that is part of the map from the start. */
+export interface BuildBlocker {
+  x: number;
+  z: number;
+  r: number;
+}
+
 export interface WorldPropsResult {
+  buildBlockers: BuildBlocker[];
   group: THREE.Group;
   mountainPinesGroup: THREE.Group;
   chimneyPositions: THREE.Vector3[];
@@ -199,6 +207,7 @@ export function buildWorldPropsAndBuildings(
     windowGlowMeshes.push(m);
   };
 
+  const buildBlockers: BuildBlocker[] = [];
   const placeModel = (
     relPath: string,
     x: number,
@@ -221,6 +230,7 @@ export function buildWorldPropsAndBuildings(
     group.add(obj);
     if (exclusionRadius > 0) {
       registerExclusion(x, z, exclusionRadius);
+      if (relPath.startsWith('buildings/')) buildBlockers.push({ x, z, r: exclusionRadius });
     }
     return obj;
   };
@@ -982,6 +992,7 @@ export function buildWorldPropsAndBuildings(
   ];
 
   return {
+    buildBlockers,
     group,
     mountainPinesGroup,
     chimneyPositions,

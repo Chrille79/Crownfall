@@ -112,6 +112,8 @@ export function createConstructionSystem(
   bank: AssetBank,
   map: WorldMapData,
   animatedParts: AnimatedPart[],
+  isObstructed: (x: number, z: number) => boolean,
+  isReachable: (x: number, z: number) => boolean,
   onCompleted: (site: ConstructionSite, bp: BuildingBlueprint) => void
 ): ConstructionSystem {
   const group = new THREE.Group();
@@ -210,7 +212,7 @@ export function createConstructionSystem(
     for (const s of sites) {
       if (Math.hypot(cell.cx - s.x, cell.cz - s.z) < 5.5) return false;
     }
-    return true;
+    return !isObstructed(cell.cx, cell.cz) && isReachable(cell.cx, cell.cz);
   };
 
   return {
@@ -340,7 +342,7 @@ export function createConstructionSystem(
               const nb = map.getHexNeighbor(cell, e);
               if (!nb || nb.biome !== 'grass' || Math.abs(nb.level - cell.level) > 0.1) continue;
               const k = `${nb.q},${nb.r}`;
-              if (occupiedHexKeys.has(k)) continue;
+              if (occupiedHexKeys.has(k) || isObstructed(nb.cx, nb.cz)) continue;
               occupiedHexKeys.add(k);
               const gp = hexToWorld(nb.q, nb.r);
               const grain = bank.clone('buildings/neutral/building_grain.gltf');

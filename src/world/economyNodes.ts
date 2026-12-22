@@ -30,8 +30,8 @@ export interface EconomyNodesManager {
   goldMines: GoldMineNode[];
   addStoneNode: (x: number, y: number, z: number, scale: number, rotY: number, amount?: number) => void;
   addGoldMine: (x: number, y: number, z: number, entranceX: number, entranceZ: number, amount?: number) => void;
-  findNearestStone: (fromX: number, fromZ: number, maxDist?: number) => StoneQuarryNode | null;
-  findNearestGoldMine: (fromX: number, fromZ: number, maxDist?: number) => GoldMineNode | null;
+  findNearestStone: (fromX: number, fromZ: number, maxDist?: number, accept?: (node: StoneQuarryNode) => boolean) => StoneQuarryNode | null;
+  findNearestGoldMine: (fromX: number, fromZ: number, maxDist?: number, accept?: (mine: GoldMineNode) => boolean) => GoldMineNode | null;
   hitStone: (node: StoneQuarryNode, amount?: number) => { harvested: number; depleted: boolean };
   mineGold: (mine: GoldMineNode, amount?: number) => { harvested: number; depleted: boolean };
   update: (dt: number) => void;
@@ -91,7 +91,7 @@ export function createEconomyNodesManager(bank: AssetBank): EconomyNodesManager 
       });
     },
 
-    findNearestStone(fromX, fromZ, maxDist = Infinity) {
+    findNearestStone(fromX, fromZ, maxDist = Infinity, accept) {
       let best: StoneQuarryNode | null = null;
       let bestDistSq = maxDist * maxDist;
       for (const s of stoneNodes) {
@@ -99,7 +99,7 @@ export function createEconomyNodesManager(bank: AssetBank): EconomyNodesManager 
         const dx = s.x - fromX;
         const dz = s.z - fromZ;
         const dSq = dx * dx + dz * dz;
-        if (dSq < bestDistSq) {
+        if (dSq < bestDistSq && (!accept || accept(s))) {
           bestDistSq = dSq;
           best = s;
         }
@@ -107,7 +107,7 @@ export function createEconomyNodesManager(bank: AssetBank): EconomyNodesManager 
       return best;
     },
 
-    findNearestGoldMine(fromX, fromZ, maxDist = Infinity) {
+    findNearestGoldMine(fromX, fromZ, maxDist = Infinity, accept) {
       let best: GoldMineNode | null = null;
       let bestDistSq = maxDist * maxDist;
       for (const m of goldMines) {
@@ -115,7 +115,7 @@ export function createEconomyNodesManager(bank: AssetBank): EconomyNodesManager 
         const dx = m.x - fromX;
         const dz = m.z - fromZ;
         const dSq = dx * dx + dz * dz;
-        if (dSq < bestDistSq) {
+        if (dSq < bestDistSq && (!accept || accept(m))) {
           bestDistSq = dSq;
           best = m;
         }

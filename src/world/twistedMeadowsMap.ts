@@ -13,7 +13,7 @@ import {
   hexToWorld,
   noise2D,
 } from './mapData';
-import type { AnimatedPart, TorchAnchor, TreeTarget, WorldPropsResult } from './propsAndBuildings';
+import type { AnimatedPart, BuildBlocker, TorchAnchor, TreeTarget, WorldPropsResult } from './propsAndBuildings';
 import type { SharedWorldUniforms } from './terrain';
 import { createEconomyNodesManager } from './economyNodes';
 import { createEnemyBuildingsManager } from './enemyBuildings';
@@ -536,6 +536,7 @@ export function buildTwistedMeadowsProps(
     windowGlowMeshes.push(pane);
   };
 
+  const buildBlockers: BuildBlocker[] = [];
   const placeModel = (
     assetPath: string,
     x: number,
@@ -551,7 +552,10 @@ export function buildTwistedMeadowsProps(
     obj.rotation.y = rotY;
     obj.scale.setScalar(scale);
     group.add(obj);
-    if (exclRadius > 0) addExcl(x, z, exclRadius);
+    if (exclRadius > 0) {
+      addExcl(x, z, exclRadius);
+      if (assetPath.startsWith('buildings/')) buildBlockers.push({ x, z, r: exclRadius });
+    }
     return { obj, y };
   };
 
@@ -1074,6 +1078,7 @@ export function buildTwistedMeadowsProps(
   ];
 
   return {
+    buildBlockers,
     group,
     mountainPinesGroup,
     chimneyPositions,

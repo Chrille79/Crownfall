@@ -8,7 +8,7 @@ import type { EnemyBuilding, EnemyBuildingsManager } from './enemyBuildings';
 import { WATER_Y } from './mapData';
 import type { SharedWorldUniforms } from './terrain';
 import type { GroundLog, HarvestableTree, InteractiveTreeManager } from './treeManager';
-import { type WorldMapData, findHexPath } from './worldMap';
+import type { HexNavigation, WorldMapData } from './worldMap';
 
 export type ResourceKind = 'wood' | 'stone' | 'gold';
 export type WorkerCommandMode = 'idle' | 'wood' | 'stone' | 'gold';
@@ -70,7 +70,12 @@ export interface LumberjackSystem {
   ) => number;
   spawnUnit: (unitType: UnitType, x: number, z: number, team?: UnitTeam) => void;
   assignWorkerToBuild: (site: ConstructionSite) => void;
-  commandOrSelectAt: (x: number, z: number, forceCommand?: boolean) => void;
+  commandOrSelectAt: (
+    x: number,
+    z: number,
+    forceCommand?: boolean,
+    fowQuery?: (x: number, z: number) => { explored: number; visible: number }
+  ) => void;
   getHpBars: (fowQuery?: (x: number, z: number) => { explored: number; visible: number }) => HpBarDescriptor[];
   resetStart: () => void;
   update: (
@@ -293,6 +298,10 @@ interface GameUnit {
   moveTarget: THREE.Vector3;
   pathQueue: { x: number; z: number }[];
   startPos: THREE.Vector3;
+  guardPos: { x: number; z: number } | null; // Where a soldier returns when a fight it picked itself is over
+  chasedUnit: GameUnit | null; // Foe the current path was calculated for
+  chaseGoal: { x: number; z: number };
+  repathTimer: number;
   startYaw: number;
   yaw: number;
   task: UnitTask;
@@ -314,6 +323,7 @@ export async function buildLumberjackSystem(
   bank: AssetBank,
   sharedUniforms: SharedWorldUniforms,
   map: WorldMapData,
+  nav: HexNavigation,
   treeManager: InteractiveTreeManager,
   economyNodes: EconomyNodesManager,
   enemyBuildings: EnemyBuildingsManager,
@@ -490,6 +500,7 @@ export async function buildLumberjackSystem(
   const CARRY_SPEED = 4.6;
   const CHOP_STAND_DIST = 1.48;
   const RESOURCE_PER_TRIP = 10;
+  const DROPOFF_REACH = 5.0;
 
   let nextUnitId = 1;
   const units: GameUnit[] = [];
@@ -808,6 +819,10 @@ export async function buildLumberjackSystem(
       moveTarget: startPos.clone(),
       pathQueue: [],
       startPos,
+      guardPos: { x: startPos.x, z: startPos.z },
+      chasedUnit: null,
+      chaseGoal: { x: startPos.x, z: startPos.z },
+      repathTimer: 0,
       startYaw: yaw,
       yaw,
       task: 'idle',
@@ -838,17 +853,14 @@ export async function buildLumberjackSystem(
 
   let activeMode: WorkerCommandMode = 'wood';
 
-  const getSelectedBlueUnits = () => {
-    const sel = units.filter((u) => u.alive && u.team === 'blue' && u.selected);
-    return sel.length > 0 ? sel : units.filter((u) => u.alive && u.team === 'blue');
-  };
+  const getSelectedBlueUnits = () => units.filter((u) => u.alive && u.team === 'blue' && u.selected);
 
-  const getNearestLumberDropoff = (fromX: number, fromZ: number): THREE.Vector3 => {
-    const extras = construction.getExtraLumberDropoffs();
+  const getNearestLumberDropoff = (u: GameUnit): THREE.Vector3 => {
     let best = lumberDropoffPos;
-    let bestD = Math.hypot(fromX - lumberDropoffPos.x, fromZ - lumberDropoffPos.z);
-    for (const p of extras) {
-      const d = Math.hypot(fromX - p.x, fromZ - p.z);
+    let bestD = Infinity;
+    for (const p of [lumberDropoffPos, ...construction.getExtraLumberDropoffs()]) {
+      if (!nav.resolveReachable(u.pos.x, u.pos.z, p.x, p.z, DROPOFF_REACH)) continue;
+      const d = Math.hypot(u.pos.x - p.x, u.pos.z - p.z);
       if (d < bestD) {
         bestD = d;
         best = p;
@@ -858,13 +870,48 @@ export async function buildLumberjackSystem(
   };
 
   const assignUnitPath = (u: GameUnit, goalX: number, goalZ: number) => {
-    const path = findHexPath(map, u.pos.x, u.pos.z, goalX, goalZ);
-    u.pathQueue = path;
+    u.pathQueue = nav.findPath(u.pos.x, u.pos.z, goalX, goalZ);
     const first = u.pathQueue.shift();
     if (first) {
       u.moveTarget.set(first.x, Math.max(WATER_Y + 0.1, map.getTerrainHeight(first.x, first.z)), first.z);
     }
   };
+
+  const stopMoving = (u: GameUnit) => {
+    u.pathQueue = [];
+    u.moveTarget.copy(u.pos);
+  };
+
+  // Closest reachable spot at `dist` from a target, trying the unit's own side first
+  const findStandPoint = (u: GameUnit, x: number, z: number, dist: number, samples = 6) => {
+    const base = Math.atan2(u.pos.z - z, u.pos.x - x);
+    for (let k = 0; k < samples; k++) {
+      const side = k % 2 === 0 ? -1 : 1;
+      const ang = base + side * Math.ceil(k / 2) * ((Math.PI * 2) / samples);
+      const p = { x: x + Math.cos(ang) * dist, z: z + Math.sin(ang) * dist };
+      if (nav.isReachable(u.pos.x, u.pos.z, p.x, p.z)) return p;
+    }
+    return null;
+  };
+
+  const treeStandPoint = (u: GameUnit, t: HarvestableTree) => findStandPoint(u, t.x, t.z, CHOP_STAND_DIST);
+  const stoneStandPoint = (u: GameUnit, s: StoneQuarryNode) => findStandPoint(u, s.x, s.z, 2.25);
+  const siteStandPoint = (u: GameUnit, s: ConstructionSite) => findStandPoint(u, s.x, s.z, 2.65);
+  const mineStandPoint = (u: GameUnit, m: GoldMineNode) =>
+    nav.resolveReachable(u.pos.x, u.pos.z, m.entranceX, m.entranceZ, 5.0);
+  const buildingStandPoint = (u: GameUnit, b: EnemyBuilding) =>
+    (u.unitType === 'archer' ? findStandPoint(u, b.x, b.z, Math.max(8, u.attackRange - 2.0), 12) : null) ??
+    findStandPoint(u, b.x, b.z, b.radius + 1.4, 12);
+
+  const buildingAttackRange = (u: GameUnit, b: EnemyBuilding) =>
+    u.unitType === 'archer' ? u.attackRange : b.radius + 2.2;
+
+  const isInBuildingRange = (u: GameUnit, b: EnemyBuilding) =>
+    Math.hypot(b.x - u.pos.x, b.z - u.pos.z) <= buildingAttackRange(u, b);
+
+  const canEngage = (u: GameUnit, foe: GameUnit) =>
+    Math.hypot(foe.pos.x - u.pos.x, foe.pos.z - u.pos.z) <= u.attackRange ||
+    nav.isReachable(u.pos.x, u.pos.z, foe.pos.x, foe.pos.z);
 
   const clearUnitTargets = (u: GameUnit) => {
     treeManager.releaseClaim(u.id);
@@ -875,71 +922,103 @@ export async function buildLumberjackSystem(
     u.targetEnemyUnit = null;
     u.targetEnemyBuilding = null;
     u.pendingLog = null;
+    u.chasedUnit = null;
+  };
+
+  const orderMove = (u: GameUnit, x: number, z: number) => {
+    clearUnitTargets(u);
+    u.task = 'walk';
+    u.guardPos = { x, z };
+    syncCarriedVisuals(u);
+    assignUnitPath(u, x, z);
+    switchUnitAnim(u, u.unitType === 'worker' ? 'walk' : 'run');
+  };
+
+  // Fight is over: soldiers resume their move order / guard post, everyone else stays put
+  const endCombat = (u: GameUnit) => {
+    clearUnitTargets(u);
+    u.task = 'idle';
+    if (u.guardPos && u.unitType !== 'worker') assignUnitPath(u, u.guardPos.x, u.guardPos.z);
+    else stopMoving(u);
+    switchUnitAnim(u, 'idle');
   };
 
   const sendUnitToDeliver = (u: GameUnit, kind: ResourceKind, amount: number) => {
     clearUnitTargets(u);
     u.carryingKind = kind;
     u.carryingAmount = amount;
+    const dropPos = kind === 'wood' ? getNearestLumberDropoff(u) : keepDropoffPos;
+    const ox = ((u.id % 3) - 1) * 1.3;
+    const spot = nav.resolveReachable(u.pos.x, u.pos.z, dropPos.x + ox, dropPos.z, DROPOFF_REACH);
+    if (!spot) {
+      // No way home from here: wait with the cargo instead of delivering from afar
+      u.task = 'idle';
+      stopMoving(u);
+      syncCarriedVisuals(u);
+      switchUnitAnim(u, 'idle');
+      return;
+    }
     u.task = 'carrying';
     syncCarriedVisuals(u);
-
-    const dropPos = kind === 'wood' ? getNearestLumberDropoff(u.pos.x, u.pos.z) : keepDropoffPos;
-    const ox = ((u.id % 3) - 1) * 1.3;
-    assignUnitPath(u, dropPos.x + ox, dropPos.z);
+    assignUnitPath(u, spot.x, spot.z);
     switchUnitAnim(u, 'walk');
   };
 
-  const assignUnitToTree = (u: GameUnit, tree: HarvestableTree) => {
+  // The assign* functions below return false, leaving the unit untouched, if the target can't be reached
+  const assignUnitToTree = (u: GameUnit, tree: HarvestableTree): boolean => {
+    const spot = treeStandPoint(u, tree);
+    if (!spot) return false;
     clearUnitTargets(u);
     u.targetTree = tree;
     treeManager.claimTree(tree, u.id);
     u.task = 'to_tree';
     syncCarriedVisuals(u);
-    const dx = u.pos.x - tree.x;
-    const dz = u.pos.z - tree.z;
-    const len = Math.hypot(dx, dz) || 1;
-    assignUnitPath(u, tree.x + (dx / len) * CHOP_STAND_DIST, tree.z + (dz / len) * CHOP_STAND_DIST);
+    assignUnitPath(u, spot.x, spot.z);
     switchUnitAnim(u, 'walk');
+    return true;
   };
 
-  const assignUnitToStone = (u: GameUnit, stone: StoneQuarryNode) => {
+  const assignUnitToStone = (u: GameUnit, stone: StoneQuarryNode): boolean => {
+    const spot = stoneStandPoint(u, stone);
+    if (!spot) return false;
     clearUnitTargets(u);
     u.targetStone = stone;
     u.miningHits = 0;
     u.task = 'to_stone';
     syncCarriedVisuals(u);
-    const dx = u.pos.x - stone.x;
-    const dz = u.pos.z - stone.z;
-    const len = Math.hypot(dx, dz) || 1;
-    assignUnitPath(u, stone.x + (dx / len) * 2.25, stone.z + (dz / len) * 2.25);
+    assignUnitPath(u, spot.x, spot.z);
     switchUnitAnim(u, 'walk');
+    return true;
   };
 
-  const assignUnitToGold = (u: GameUnit, mine: GoldMineNode) => {
+  const assignUnitToGold = (u: GameUnit, mine: GoldMineNode): boolean => {
+    const spot = mineStandPoint(u, mine);
+    if (!spot) return false;
     clearUnitTargets(u);
     u.targetMine = mine;
     u.miningHits = 0;
     u.task = 'to_gold';
     syncCarriedVisuals(u);
-    assignUnitPath(u, mine.entranceX, mine.entranceZ);
+    assignUnitPath(u, spot.x, spot.z);
     switchUnitAnim(u, 'walk');
+    return true;
   };
 
-  const assignUnitToBuildSite = (u: GameUnit, site: ConstructionSite) => {
+  const assignUnitToBuildSite = (u: GameUnit, site: ConstructionSite): boolean => {
+    const spot = siteStandPoint(u, site);
+    if (!spot) return false;
     clearUnitTargets(u);
     u.carryingKind = null;
     u.carryingAmount = 0;
     u.targetSite = site;
     u.task = 'to_build';
     syncCarriedVisuals(u);
-    const dx = u.pos.x - site.x;
-    const dz = u.pos.z - site.z;
-    const len = Math.hypot(dx, dz) || 1;
-    assignUnitPath(u, site.x + (dx / len) * 2.65, site.z + (dz / len) * 2.65);
+    assignUnitPath(u, spot.x, spot.z);
     switchUnitAnim(u, 'walk');
+    return true;
   };
 
+  // The chase itself is pathed in update(), since the foe moves
   const assignUnitAttackUnit = (u: GameUnit, enemy: GameUnit) => {
     clearUnitTargets(u);
     u.carryingKind = null;
@@ -948,20 +1027,22 @@ export async function buildLumberjackSystem(
     syncCarriedVisuals(u);
   };
 
-  const assignUnitAttackBuilding = (u: GameUnit, bldg: EnemyBuilding) => {
+  const assignUnitAttackBuilding = (u: GameUnit, bldg: EnemyBuilding): boolean => {
+    const inRange = isInBuildingRange(u, bldg);
+    const spot = inRange ? null : buildingStandPoint(u, bldg);
+    if (!inRange && !spot) return false;
     clearUnitTargets(u);
     u.carryingKind = null;
     u.targetEnemyBuilding = bldg;
     u.task = 'attack_building';
     syncCarriedVisuals(u);
-    const standDist = u.unitType === 'archer' ? Math.max(8, u.attackRange - 2.0) : bldg.radius + 1.4;
-    const dx = u.pos.x - bldg.x;
-    const dz = u.pos.z - bldg.z;
-    const len = Math.hypot(dx, dz) || 1;
-    if (len > standDist + 0.8) {
-      assignUnitPath(u, bldg.x + (dx / len) * standDist, bldg.z + (dz / len) * standDist);
-    }
+    if (spot) assignUnitPath(u, spot.x, spot.z);
+    else stopMoving(u);
+    return true;
   };
+
+  const findNearestAttackableBuilding = (u: GameUnit, maxDist: number) =>
+    enemyBuildings.findNearestAlive(u.pos.x, u.pos.z, maxDist, (b) => isInBuildingRange(u, b) || buildingStandPoint(u, b) !== null);
 
   const assignNextByRole = (u: GameUnit, role: ResourceKind) => {
     if (u.unitType !== 'worker' || u.team !== 'blue') {
@@ -971,20 +1052,17 @@ export async function buildLumberjackSystem(
     }
     if (role === 'wood') {
       const unitY = map.getTerrainHeight(u.pos.x, u.pos.z);
+      const canReach = (t: HarvestableTree) => treeStandPoint(u, t) !== null;
       const t =
-        treeManager.findNearestStandingTree(u.pos.x, u.pos.z, u.id, 3.2, unitY, false) ??
-        treeManager.findNearestStandingTree(lumberDropoffPos.x, lumberDropoffPos.z, u.id, 4.5, unitY, false);
-      if (t) return assignUnitToTree(u, t);
+        treeManager.findNearestStandingTree(u.pos.x, u.pos.z, u.id, 3.2, unitY, false, canReach) ??
+        treeManager.findNearestStandingTree(lumberDropoffPos.x, lumberDropoffPos.z, u.id, 4.5, unitY, false, canReach);
+      if (t && assignUnitToTree(u, t)) return;
     } else if (role === 'stone') {
-      const s =
-        economyNodes.findNearestStone(u.pos.x, u.pos.z) ??
-        economyNodes.findNearestStone(keepDropoffPos.x, keepDropoffPos.z);
-      if (s) return assignUnitToStone(u, s);
+      const s = economyNodes.findNearestStone(u.pos.x, u.pos.z, Infinity, (n) => stoneStandPoint(u, n) !== null);
+      if (s && assignUnitToStone(u, s)) return;
     } else if (role === 'gold') {
-      const m =
-        economyNodes.findNearestGoldMine(u.pos.x, u.pos.z) ??
-        economyNodes.findNearestGoldMine(keepDropoffPos.x, keepDropoffPos.z);
-      if (m) return assignUnitToGold(u, m);
+      const m = economyNodes.findNearestGoldMine(u.pos.x, u.pos.z, Infinity, (n) => mineStandPoint(u, n) !== null);
+      if (m && assignUnitToGold(u, m)) return;
     }
     u.task = 'idle';
     syncCarriedVisuals(u);
@@ -998,7 +1076,13 @@ export async function buildLumberjackSystem(
     refreshSelectionRings();
   };
 
-  const findNearestEnemyUnit = (fromX: number, fromZ: number, team: UnitTeam, maxDist: number): GameUnit | null => {
+  const findNearestEnemyUnit = (
+    fromX: number,
+    fromZ: number,
+    team: UnitTeam,
+    maxDist: number,
+    accept?: (foe: GameUnit) => boolean
+  ): GameUnit | null => {
     let best: GameUnit | null = null;
     let bestSq = maxDist * maxDist;
     for (const u of units) {
@@ -1006,7 +1090,7 @@ export async function buildLumberjackSystem(
       const dx = u.pos.x - fromX;
       const dz = u.pos.z - fromZ;
       const dSq = dx * dx + dz * dz;
-      if (dSq < bestSq) {
+      if (dSq < bestSq && (!accept || accept(u))) {
         bestSq = dSq;
         best = u;
       }
@@ -1014,8 +1098,13 @@ export async function buildLumberjackSystem(
     return best;
   };
 
+  const findFoeToEngage = (u: GameUnit, maxDist: number) =>
+    findNearestEnemyUnit(u.pos.x, u.pos.z, u.team, maxDist, (foe) => canEngage(u, foe));
+
   const assignWorkerToBuild = (site: ConstructionSite) => {
-    const workers = units.filter((u) => u.alive && u.team === 'blue' && u.unitType === 'worker');
+    const workers = units.filter(
+      (u) => u.alive && u.team === 'blue' && u.unitType === 'worker' && siteStandPoint(u, site) !== null
+    );
     const selectedWorkers = workers.filter((u) => u.selected);
     const pool = selectedWorkers.length > 0 ? selectedWorkers : workers;
     if (pool.length === 0) return;
@@ -1039,8 +1128,8 @@ export async function buildLumberjackSystem(
       if (mode === 'idle' || u.unitType !== 'worker') {
         clearUnitTargets(u);
         u.task = 'idle';
-        u.pathQueue = [];
-        u.moveTarget.copy(u.pos);
+        u.guardPos = null;
+        stopMoving(u);
         syncCarriedVisuals(u);
         switchUnitAnim(u, 'idle');
       } else if (u.carryingKind === mode) {
@@ -1105,7 +1194,9 @@ export async function buildLumberjackSystem(
   const spawnUnit = (unitType: UnitType, x: number, z: number, team: UnitTeam = 'blue') => {
     const jitterX = (Math.random() - 0.5) * 2.2;
     const jitterZ = (Math.random() - 0.5) * 2.2;
-    const u = createUnitInstance(unitType, x + jitterX, z + jitterZ, 0.6, team, 'wood');
+    // Never spawn on ground that is cut off from the base (barracks can stand next to a cliff)
+    const spot = nav.resolveReachable(keepDropoffPos.x, keepDropoffPos.z, x + jitterX, z + jitterZ) ?? { x, z };
+    const u = createUnitInstance(unitType, spot.x, spot.z, 0.6, team, 'wood');
     if (team === 'blue') {
       if (unitType === 'worker') {
         u.selected = false;
@@ -1115,15 +1206,18 @@ export async function buildLumberjackSystem(
           if (other.team === 'blue' && other.unitType === 'worker') other.selected = false;
         }
         u.selected = true;
-        u.task = 'walk';
-        assignUnitPath(u, x + jitterX + 3.0, z + jitterZ + 2.5);
-        switchUnitAnim(u, 'run');
+        orderMove(u, spot.x + 3.0, spot.z + 2.5);
       }
     }
     refreshSelectionRings();
   };
 
-  const commandOrSelectAt = (x: number, z: number, forceCommand = false) => {
+  const commandOrSelectAt = (
+    x: number,
+    z: number,
+    forceCommand = false,
+    fowQuery?: (x: number, z: number) => { explored: number; visible: number }
+  ) => {
     const clampedX = Math.max(-map.halfMap + 4, Math.min(map.halfMap - 4, x));
     const clampedZ = Math.max(-map.halfMap + 4, Math.min(map.halfMap - 4, z));
     const ty = Math.max(WATER_Y + 0.1, map.getTerrainHeight(clampedX, clampedZ));
@@ -1153,22 +1247,39 @@ export async function buildLumberjackSystem(
     if (targets.length === 0) return;
 
     // 2. Clicked an ENEMY RED UNIT -> Attack order!
-    const clickedEnemy = findNearestEnemyUnit(clampedX, clampedZ, 'blue', 2.6 * scaleMultiplier);
+    const clickedEnemy = findNearestEnemyUnit(
+      clampedX,
+      clampedZ,
+      'blue',
+      2.6 * scaleMultiplier,
+      (foe) => !fowQuery || fowQuery(foe.pos.x, foe.pos.z).visible > 0.35 // Same limit as when they are drawn
+    );
     if (clickedEnemy) {
       pingMat.color.set('#ef4444');
       pingRing.position.set(clickedEnemy.pos.x, clickedEnemy.pos.y + 0.25, clickedEnemy.pos.z);
       pingTimer = 0.65;
-      for (const u of targets) assignUnitAttackUnit(u, clickedEnemy);
+      for (const u of targets) {
+        u.guardPos = null; // Explicit order: hold the ground where the fight ends
+        assignUnitAttackUnit(u, clickedEnemy);
+      }
       return;
     }
 
     // 3. Clicked a DESTRUCTIBLE RED ENEMY BUILDING -> Siege Attack order!
-    const clickedBuilding = enemyBuildings.findAtPoint(clampedX, clampedZ, 1.8);
+    const clickedBuilding = enemyBuildings.findAtPoint(
+      clampedX,
+      clampedZ,
+      1.8,
+      (b) => !fowQuery || fowQuery(b.x, b.z).explored > 0.35 // Buildings stay known once explored
+    );
     if (clickedBuilding) {
       pingMat.color.set('#ef4444');
       pingRing.position.set(clickedBuilding.x, clickedBuilding.y + 0.25, clickedBuilding.z);
       pingTimer = 0.65;
-      for (const u of targets) assignUnitAttackBuilding(u, clickedBuilding);
+      for (const u of targets) {
+        if (assignUnitAttackBuilding(u, clickedBuilding)) u.guardPos = null;
+        else orderMove(u, clickedBuilding.x, clickedBuilding.z);
+      }
       return;
     }
 
@@ -1180,7 +1291,9 @@ export async function buildLumberjackSystem(
       pingMat.color.set('#facc15');
       pingRing.position.set(nearSite.x, nearSite.y + 0.25, nearSite.z);
       pingTimer = 0.65;
-      for (const w of workers) assignUnitToBuildSite(w, nearSite);
+      for (const w of workers) {
+        if (!assignUnitToBuildSite(w, nearSite)) orderMove(w, nearSite.x, nearSite.z);
+      }
       return;
     }
 
@@ -1196,7 +1309,7 @@ export async function buildLumberjackSystem(
           if (u.carryingKind === 'gold') sendUnitToDeliver(u, 'gold', u.carryingAmount || RESOURCE_PER_TRIP);
           else {
             u.carryingKind = null;
-            assignUnitToGold(u, nearMine);
+            if (!assignUnitToGold(u, nearMine)) orderMove(u, nearMine.entranceX, nearMine.entranceZ);
           }
         }
         return;
@@ -1212,7 +1325,7 @@ export async function buildLumberjackSystem(
           if (u.carryingKind === 'stone') sendUnitToDeliver(u, 'stone', u.carryingAmount || RESOURCE_PER_TRIP);
           else {
             u.carryingKind = null;
-            assignUnitToStone(u, nearStone);
+            if (!assignUnitToStone(u, nearStone)) orderMove(u, nearStone.x, nearStone.z);
           }
         }
         return;
@@ -1236,7 +1349,7 @@ export async function buildLumberjackSystem(
               ? clickedTree
               : treeManager.findNearestStandingTree(clickedTree.x, clickedTree.z, u.id, 6.0, clickedTree.y, false) ??
                 clickedTree;
-          assignUnitToTree(u, t);
+          if (!assignUnitToTree(u, t)) orderMove(u, t.x, t.z);
         }
         return;
       }
@@ -1248,15 +1361,11 @@ export async function buildLumberjackSystem(
     pingTimer = 0.65;
     for (let i = 0; i < targets.length; i++) {
       const u = targets[i];
-      clearUnitTargets(u);
-      u.task = 'walk';
-      syncCarriedVisuals(u);
       const ang = (i / Math.max(1, targets.length)) * Math.PI * 2;
       const spread = targets.length > 1 ? 2.4 : 0;
       const fx = Math.max(-map.halfMap + 4, Math.min(map.halfMap - 4, clampedX + Math.cos(ang) * spread));
       const fz = Math.max(-map.halfMap + 4, Math.min(map.halfMap - 4, clampedZ + Math.sin(ang) * spread));
-      assignUnitPath(u, fx, fz);
-      switchUnitAnim(u, u.unitType === 'worker' ? 'walk' : 'run');
+      orderMove(u, fx, fz);
     }
   };
 
@@ -1268,6 +1377,7 @@ export async function buildLumberjackSystem(
       u.pos.copy(u.startPos);
       u.moveTarget.copy(u.startPos);
       u.pathQueue = [];
+      u.guardPos = { x: u.startPos.x, z: u.startPos.z };
       u.yaw = u.startYaw;
       u.carryingKind = null;
       u.carryingAmount = 0;
@@ -1298,6 +1408,34 @@ export async function buildLumberjackSystem(
     u.pos.x += (dx / dist) * step;
     u.pos.z += (dz / dist) * step;
     faceToward(u, tx, tz, dt);
+  };
+
+  // Walks the current path; returns false once its end is reached
+  const followPath = (u: GameUnit, spd: number, dt: number): boolean => {
+    if (Math.hypot(u.moveTarget.x - u.pos.x, u.moveTarget.z - u.pos.z) > 0.24) {
+      moveUnitStep(u, u.moveTarget.x, u.moveTarget.z, spd, dt);
+      return true;
+    }
+    const next = u.pathQueue.shift();
+    if (!next) return false;
+    u.moveTarget.set(next.x, Math.max(WATER_Y + 0.1, map.getTerrainHeight(next.x, next.z)), next.z);
+    return true;
+  };
+
+  const chaseUnit = (u: GameUnit, foe: GameUnit, dt: number) => {
+    u.repathTimer -= dt;
+    const foeMoved = Math.hypot(foe.pos.x - u.chaseGoal.x, foe.pos.z - u.chaseGoal.z) > 1.5;
+    if (u.chasedUnit !== foe || (foeMoved && u.repathTimer <= 0)) {
+      assignUnitPath(u, foe.pos.x, foe.pos.z);
+      u.chasedUnit = foe;
+      u.chaseGoal = { x: foe.pos.x, z: foe.pos.z };
+      u.repathTimer = 0.4;
+    }
+    switchUnitAnim(u, u.unitType === 'worker' ? 'walk' : 'run');
+    if (followPath(u, u.unitType === 'worker' ? WALK_SPEED : SOLDIER_SPEED, dt)) return;
+    // End of the path but still out of range: the foe has moved, or stands where we can't get at it
+    if (canEngage(u, foe)) u.chasedUnit = null;
+    else endCombat(u);
   };
 
   return {
@@ -1437,11 +1575,11 @@ export async function buildLumberjackSystem(
         // Auto-aggro for idle soldiers & Red defenders!
         if (u.task === 'idle' && (u.unitType !== 'worker' || u.team === 'red')) {
           const aggroRange = u.team === 'red' ? 16.5 : 15.0;
-          const nearEnemy = findNearestEnemyUnit(u.pos.x, u.pos.z, u.team, aggroRange);
+          const nearEnemy = findFoeToEngage(u, aggroRange);
           if (nearEnemy) {
             assignUnitAttackUnit(u, nearEnemy);
           } else if (u.team === 'blue' && u.unitType !== 'worker') {
-            const nearBldg = enemyBuildings.findNearestAlive(u.pos.x, u.pos.z, 14.5);
+            const nearBldg = findNearestAttackableBuilding(u, 14.5);
             if (nearBldg) assignUnitAttackBuilding(u, nearBldg);
           }
         }
@@ -1451,25 +1589,17 @@ export async function buildLumberjackSystem(
           const foe = u.targetEnemyUnit;
           if (!foe || !foe.alive) {
             u.targetEnemyUnit = null;
-            const nextFoe = findNearestEnemyUnit(u.pos.x, u.pos.z, u.team, 16.5);
-            if (nextFoe) {
-              u.targetEnemyUnit = nextFoe;
-            } else if (u.team === 'blue' && u.unitType !== 'worker') {
-              const nextBldg = enemyBuildings.findNearestAlive(u.pos.x, u.pos.z, 16.0);
-              if (nextBldg) assignUnitAttackBuilding(u, nextBldg);
-              else {
-                u.task = 'idle';
-                switchUnitAnim(u, 'idle');
-              }
-            } else {
-              u.task = 'idle';
-              switchUnitAnim(u, 'idle');
-            }
+            const nextFoe = findFoeToEngage(u, 16.5);
+            const nextBldg =
+              !nextFoe && u.team === 'blue' && u.unitType !== 'worker'
+                ? findNearestAttackableBuilding(u, 16.0)
+                : null;
+            if (nextFoe) u.targetEnemyUnit = nextFoe;
+            else if (!nextBldg || !assignUnitAttackBuilding(u, nextBldg)) endCombat(u);
           } else {
             const dist = Math.hypot(foe.pos.x - u.pos.x, foe.pos.z - u.pos.z);
             if (dist > u.attackRange) {
-              switchUnitAnim(u, u.unitType === 'worker' ? 'walk' : 'run');
-              moveUnitStep(u, foe.pos.x, foe.pos.z, u.unitType === 'worker' ? WALK_SPEED : SOLDIER_SPEED, dt);
+              chaseUnit(u, foe, dt);
             } else {
               faceToward(u, foe.pos.x, foe.pos.z, dt);
               switchUnitAnim(u, u.unitType === 'archer' ? 'bow' : 'melee');
@@ -1495,32 +1625,14 @@ export async function buildLumberjackSystem(
           const b = u.targetEnemyBuilding;
           if (!b || b.destroyed) {
             u.targetEnemyBuilding = null;
-            const nextFoe = findNearestEnemyUnit(u.pos.x, u.pos.z, u.team, 16.0);
+            const nextFoe = findFoeToEngage(u, 16.0);
+            const nextB = nextFoe ? null : findNearestAttackableBuilding(u, 18.0);
             if (nextFoe) assignUnitAttackUnit(u, nextFoe);
-            else {
-              const nextB = enemyBuildings.findNearestAlive(u.pos.x, u.pos.z, 18.0);
-              if (nextB) assignUnitAttackBuilding(u, nextB);
-              else {
-                u.task = 'idle';
-                switchUnitAnim(u, 'idle');
-              }
-            }
+            else if (!nextB || !assignUnitAttackBuilding(u, nextB)) endCombat(u);
           } else {
-            const distToCenter = Math.hypot(b.x - u.pos.x, b.z - u.pos.z);
-            const effRange = u.unitType === 'archer' ? u.attackRange : b.radius + 2.2;
-            if (distToCenter > effRange) {
-              const dx = u.moveTarget.x - u.pos.x;
-              const dz = u.moveTarget.z - u.pos.z;
-              const dStep = Math.hypot(dx, dz);
+            if (!isInBuildingRange(u, b)) {
               switchUnitAnim(u, u.unitType === 'worker' ? 'walk' : 'run');
-              if (dStep > 0.25) {
-                moveUnitStep(u, u.moveTarget.x, u.moveTarget.z, u.unitType === 'worker' ? WALK_SPEED : SOLDIER_SPEED, dt);
-              } else if (u.pathQueue.length > 0) {
-                const nextPt = u.pathQueue.shift()!;
-                u.moveTarget.set(nextPt.x, Math.max(WATER_Y + 0.1, map.getTerrainHeight(nextPt.x, nextPt.z)), nextPt.z);
-              } else {
-                moveUnitStep(u, b.x, b.z, u.unitType === 'worker' ? WALK_SPEED : SOLDIER_SPEED, dt);
-              }
+              if (!followPath(u, u.unitType === 'worker' ? WALK_SPEED : SOLDIER_SPEED, dt)) endCombat(u);
             } else {
               faceToward(u, b.x, b.z, dt);
               switchUnitAnim(u, u.unitType === 'archer' ? 'bow' : 'melee');
@@ -1561,7 +1673,7 @@ export async function buildLumberjackSystem(
 
             // Soldiers walking past an enemy auto-engage if very close (< 9m)!
             if (u.task === 'walk' && u.team === 'blue' && u.unitType !== 'worker') {
-              const bumpEnemy = findNearestEnemyUnit(u.pos.x, u.pos.z, 'blue', 8.5);
+              const bumpEnemy = findFoeToEngage(u, 8.5);
               if (bumpEnemy) assignUnitAttackUnit(u, bumpEnemy);
             }
           } else if (u.pathQueue.length > 0) {
@@ -1603,7 +1715,7 @@ export async function buildLumberjackSystem(
             const deliveredKind = u.carryingKind;
             const deliveredAmt = u.carryingAmount || RESOURCE_PER_TRIP;
             const dropPos =
-              deliveredKind === 'wood' ? getNearestLumberDropoff(u.pos.x, u.pos.z) : keepDropoffPos;
+              deliveredKind === 'wood' ? getNearestLumberDropoff(u) : keepDropoffPos;
             u.carryingKind = null;
             u.carryingAmount = 0;
             onDeliverResource?.(

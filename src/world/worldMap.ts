@@ -147,16 +147,25 @@ export function createHexGridQueries(cells: HexCell[], mapSize: number) {
 }
 
 // ============================================================================
-// HEX A* PATHFINDER (Steers units around sheer cliffs (|Δlevel| >= 1.0) & deep water!)
+// HEX NAVIGATION (A* around sheer cliffs & deep water, plus exact reachability)
 // ============================================================================
-export function findHexPath(
-  map: WorldMapData,
-  startX: number,
-  startZ: number,
-  goalX: number,
-  goalZ: number
-): { x: number; z: number }[] {
-  const worldToAxial = (wx: number, wz: number): [number, number] => {
+export interface HexNavigation {
+  /** True if a unit standing at `from` can walk to `to`. */
+  isReachable: (fromX: number, fromZ: number, toX: number, toZ: number) => boolean;
+  /** `to` itself if reachable, otherwise the closest reachable hex center within maxDist of it. */
+  resolveReachable: (
+    fromX: number,
+    fromZ: number,
+    toX: number,
+    toZ: number,
+    maxDist?: number
+  ) => { x: number; z: number } | null;
+  /** Waypoints to the goal, or to the closest reachable spot if the goal can't be reached. */
+  findPath: (startX: number, startZ: number, goalX: number, goalZ: number) => { x: number; z: number }[];
+}
+
+export function createHexNavigation(map: WorldMapData): HexNavigation {
+  const cellAt = (wx: number, wz: number): HexCell | undefined => {
     const qf = ((Math.sqrt(3) / 3) * wx - (1 / 3) * wz) / HEX_R;
     const rf = ((2 / 3) * wz) / HEX_R;
     const sf = -qf - rf;
@@ -168,18 +177,13 @@ export function findHexPath(
     const ds = Math.abs(s - sf);
     if (dq > dr && dq > ds) q = -r - s;
     else if (dr > ds) r = -q - s;
-    return [q, r];
+    return map.getHexCell(q, r);
   };
-
-  const [sq, sr] = worldToAxial(startX, startZ);
-  const [gq, gr] = worldToAxial(goalX, goalZ);
-  const startCell = map.getHexCell(sq, sr);
-  let goalCell = map.getHexCell(gq, gr);
-  if (!startCell || !goalCell) return [{ x: goalX, z: goalZ }];
 
   const isCellPassable = (c: HexCell) =>
     c.biome !== 'water' && c.biome !== 'stone_peak' && c.biome !== 'stone_grass_peak';
 
+  // Symmetric between passable cells, which is what makes the region lookup below exact.
   const canStep = (from: HexCell, to: HexCell): boolean => {
     if (!isCellPassable(to)) return false;
     // Allow walking onto/off sloped roads seamlessly; otherwise block sheer cliffs (|Δlevel| >= 1.0)!
@@ -188,111 +192,118 @@ export function findHexPath(
     return Math.abs(to.level - from.level) <= 0.55;
   };
 
-  // If the clicked target cell is on an impassable cliff/pond, snap goal to the nearest walkable neighbor
-  if (!isCellPassable(goalCell)) {
-    let bestNb: HexCell | undefined;
-    let bestD = Infinity;
-    for (let e = 0; e < 6; e++) {
-      const nb = map.getHexNeighbor(goalCell, e);
-      if (nb && isCellPassable(nb)) {
-        const d = Math.hypot(nb.cx - startX, nb.cz - startZ);
-        if (d < bestD) {
-          bestD = d;
-          bestNb = nb;
+  // Flood fill: cells share a region id exactly when a unit can walk between them.
+  const regionOf = new Map<HexCell, number>();
+  let regionCount = 0;
+  for (const seed of map.hexCells) {
+    if (!isCellPassable(seed) || regionOf.has(seed)) continue;
+    const region = regionCount++;
+    regionOf.set(seed, region);
+    const stack = [seed];
+    while (stack.length > 0) {
+      const cur = stack.pop()!;
+      for (let e = 0; e < 6; e++) {
+        const nb = map.getHexNeighbor(cur, e);
+        if (!nb || regionOf.has(nb) || !canStep(cur, nb)) continue;
+        regionOf.set(nb, region);
+        stack.push(nb);
+      }
+    }
+  }
+
+  const nearestCell = (x: number, z: number, region: number | null, maxDist = Infinity): HexCell | null => {
+    let best: HexCell | null = null;
+    let bestDist = maxDist;
+    for (const [cell, cellRegion] of regionOf) {
+      if (region !== null && cellRegion !== region) continue;
+      const d = Math.hypot(cell.cx - x, cell.cz - z);
+      if (d < bestDist) {
+        bestDist = d;
+        best = cell;
+      }
+    }
+    return best;
+  };
+
+  // The cell a unit walks from; falls back to the nearest walkable cell if it stands on blocked ground.
+  const startCellAt = (x: number, z: number): HexCell | null => {
+    const cell = cellAt(x, z);
+    return cell && isCellPassable(cell) ? cell : nearestCell(x, z, null);
+  };
+
+  const isReachable = (fromX: number, fromZ: number, toX: number, toZ: number): boolean => {
+    const from = startCellAt(fromX, fromZ);
+    const to = cellAt(toX, toZ);
+    if (!from || !to) return false;
+    const toRegion = regionOf.get(to);
+    return toRegion !== undefined && toRegion === regionOf.get(from);
+  };
+
+  const resolveReachable = (fromX: number, fromZ: number, toX: number, toZ: number, maxDist = Infinity) => {
+    if (isReachable(fromX, fromZ, toX, toZ)) return { x: toX, z: toZ };
+    const from = startCellAt(fromX, fromZ);
+    if (!from) return null;
+    const cell = nearestCell(toX, toZ, regionOf.get(from)!, maxDist);
+    return cell ? { x: cell.cx, z: cell.cz } : null;
+  };
+
+  const findPath = (startX: number, startZ: number, goalX: number, goalZ: number): { x: number; z: number }[] => {
+    const startCell = startCellAt(startX, startZ);
+    const goal = resolveReachable(startX, startZ, goalX, goalZ);
+    const goalCell = goal && cellAt(goal.x, goal.z);
+    if (!startCell || !goal || !goalCell) return [{ x: startX, z: startZ }];
+    if (startCell === goalCell) return [goal];
+
+    const heuristic = (c: HexCell) => Math.hypot(goalCell.cx - c.cx, goalCell.cz - c.cz);
+    const open: HexCell[] = [startCell];
+    const closed = new Set<HexCell>();
+    const cameFrom = new Map<HexCell, HexCell>();
+    const gScore = new Map<HexCell, number>([[startCell, 0]]);
+    const fScore = new Map<HexCell, number>([[startCell, heuristic(startCell)]]);
+
+    while (open.length > 0) {
+      // Pick lowest fScore node
+      let bestIdx = 0;
+      let bestF = Infinity;
+      for (let i = 0; i < open.length; i++) {
+        const f = fScore.get(open[i])!;
+        if (f < bestF) {
+          bestF = f;
+          bestIdx = i;
         }
       }
-    }
-    if (!bestNb) return [{ x: goalX, z: goalZ }];
-    goalCell = bestNb;
-  }
+      const cur = open.splice(bestIdx, 1)[0];
+      if (cur === goalCell) break;
+      closed.add(cur);
 
-  if (startCell === goalCell) {
-    return [{ x: goalX, z: goalZ }];
-  }
-
-  const keyOf = (c: HexCell) => `${c.q},${c.r}`;
-  const startKey = keyOf(startCell);
-  const goalKey = keyOf(goalCell);
-
-  const open: HexCell[] = [startCell];
-  const openSet = new Set<string>([startKey]);
-  const closed = new Set<string>();
-  const cameFrom = new Map<string, HexCell>();
-  const gScore = new Map<string, number>([[startKey, 0]]);
-  const fScore = new Map<string, number>([
-    [startKey, Math.hypot(goalCell.cx - startCell.cx, goalCell.cz - startCell.cz)],
-  ]);
-
-  let closestCell = startCell;
-  let closestDist = Math.hypot(goalCell.cx - startCell.cx, goalCell.cz - startCell.cz);
-  let expansions = 0;
-
-  while (open.length > 0 && expansions++ < 1400) {
-    // Pick lowest fScore node
-    let bestIdx = 0;
-    let bestF = fScore.get(keyOf(open[0])) ?? Infinity;
-    for (let i = 1; i < open.length; i++) {
-      const f = fScore.get(keyOf(open[i])) ?? Infinity;
-      if (f < bestF) {
-        bestF = f;
-        bestIdx = i;
+      const curG = gScore.get(cur)!;
+      for (let e = 0; e < 6; e++) {
+        const nb = map.getHexNeighbor(cur, e);
+        if (!nb || closed.has(nb) || !canStep(cur, nb)) continue;
+        const stepCost = nb.biome === 'road' ? 4.1 : 4.5; // Slight natural preference for roads!
+        const tentG = curG + stepCost;
+        const knownG = gScore.get(nb);
+        if (knownG !== undefined && tentG >= knownG) continue;
+        cameFrom.set(nb, cur);
+        gScore.set(nb, tentG);
+        fScore.set(nb, tentG + heuristic(nb));
+        if (knownG === undefined) open.push(nb);
       }
     }
-    const cur = open.splice(bestIdx, 1)[0];
-    const curKey = keyOf(cur);
-    openSet.delete(curKey);
-    closed.add(curKey);
 
-    const dToGoal = Math.hypot(goalCell.cx - cur.cx, goalCell.cz - cur.cz);
-    if (dToGoal < closestDist) {
-      closestDist = dToGoal;
-      closestCell = cur;
+    // Reconstruct hex chain, ending on the exact goal point instead of its hex center
+    const waypoints: { x: number; z: number }[] = [goal];
+    let trace = cameFrom.get(goalCell);
+    while (trace && trace !== startCell) {
+      waypoints.push({ x: trace.cx, z: trace.cz });
+      trace = cameFrom.get(trace);
     }
+    // Standing on blocked ground: step onto the walkable start cell first
+    if (cellAt(startX, startZ) !== startCell) waypoints.push({ x: startCell.cx, z: startCell.cz });
+    return waypoints.reverse();
+  };
 
-    if (curKey === goalKey) {
-      closestCell = cur;
-      break;
-    }
-
-    const curG = gScore.get(curKey) ?? Infinity;
-    for (let e = 0; e < 6; e++) {
-      const nb = map.getHexNeighbor(cur, e);
-      if (!nb) continue;
-      const nbKey = keyOf(nb);
-      if (closed.has(nbKey)) continue;
-      if (!canStep(cur, nb)) continue;
-
-      const stepCost = nb.biome === 'road' ? 4.1 : 4.5; // Slight natural preference for roads!
-      const tentG = curG + stepCost;
-      if (tentG < (gScore.get(nbKey) ?? Infinity)) {
-        cameFrom.set(nbKey, cur);
-        gScore.set(nbKey, tentG);
-        fScore.set(nbKey, tentG + Math.hypot(goalCell.cx - nb.cx, goalCell.cz - nb.cz));
-        if (!openSet.has(nbKey)) {
-          open.push(nb);
-          openSet.add(nbKey);
-        }
-      }
-    }
-  }
-
-  // Reconstruct hex chain
-  const chain: HexCell[] = [];
-  let trace: HexCell | undefined = closestCell;
-  while (trace && trace !== startCell) {
-    chain.push(trace);
-    trace = cameFrom.get(keyOf(trace));
-  }
-  chain.reverse();
-
-  if (chain.length === 0) return [{ x: goalX, z: goalZ }];
-
-  const waypoints: { x: number; z: number }[] = chain.map((c) => ({ x: c.cx, z: c.cz }));
-  // Replace final hex center with exact click point if the goal cell itself was reached cleanly
-  if (closestCell === goalCell && isCellPassable(goalCell)) {
-    waypoints[waypoints.length - 1] = { x: goalX, z: goalZ };
-  }
-  return waypoints;
+  return { isReachable, resolveReachable, findPath };
 }
 
 export function getDemoValleyMap(): WorldMapData {

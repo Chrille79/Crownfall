@@ -66,7 +66,8 @@ export interface InteractiveTreeManager {
     workerId: number,
     maxHeightDiff: number,
     unitY: number,
-    allowClaimed?: boolean
+    allowClaimed?: boolean,
+    accept?: (tree: HarvestableTree) => boolean
   ) => HarvestableTree | null;
   claimTree: (tree: HarvestableTree, workerId: number) => void;
   releaseClaim: (workerId: number) => void;
@@ -204,7 +205,7 @@ export function createInteractiveTreeManager(bank: AssetBank): InteractiveTreeMa
       }
     },
 
-    findNearestStandingTree(fromX, fromZ, workerId, maxHeightDiff, unitY, allowClaimed = false) {
+    findNearestStandingTree(fromX, fromZ, workerId, maxHeightDiff, unitY, allowClaimed = false, accept) {
       let best: HarvestableTree | null = null;
       let bestDistSq = Infinity;
       for (let i = 0; i < trees.length; i++) {
@@ -215,7 +216,7 @@ export function createInteractiveTreeManager(bank: AssetBank): InteractiveTreeMa
         const dx = t.x - fromX;
         const dz = t.z - fromZ;
         const dSq = dx * dx + dz * dz;
-        if (dSq < bestDistSq) {
+        if (dSq < bestDistSq && (!accept || accept(t))) {
           bestDistSq = dSq;
           best = t;
         }

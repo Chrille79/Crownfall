@@ -41,7 +41,7 @@ import {
   getTwistedMeadowsMap,
 } from './world/twistedMeadowsMap';
 import { KAYKIT_WATER_ASSETS, WaterSystem, buildWaterSystem } from './world/water';
-import { MapId, WorldMapData, getDemoValleyMap } from './world/worldMap';
+import { MapId, WorldMapData, createHexNavigation, getDemoValleyMap } from './world/worldMap';
 
 interface ActiveMapRuntime {
   map: WorldMapData;
@@ -322,10 +322,21 @@ async function bootstrap() {
     hpBarsLayerEl.innerHTML = '';
     hpBarDom.clear();
 
+    const nav = createHexNavigation(map);
+    const { keepDropoffPos, treeManager, economyNodes, buildBlockers } = worldProps;
+    const isWithin = (o: { x: number; z: number }, x: number, z: number, dist: number) =>
+      Math.hypot(o.x - x, o.z - z) < dist;
+    const isObstructed = (x: number, z: number) =>
+      buildBlockers.some((b) => isWithin(b, x, z, b.r + 1.4)) ||
+      treeManager.trees.some((t) => t.state !== 'felled' && isWithin(t, x, z, 2.6)) ||
+      economyNodes.stoneNodes.some((s) => s.remaining > 0 && isWithin(s, x, z, 4.0));
+
     const construction = createConstructionSystem(
       assetBank,
       map,
       worldProps.animatedParts,
+      isObstructed,
+      (x, z) => nav.isReachable(keepDropoffPos.x, keepDropoffPos.z, x, z),
       (site, bp) => {
         fogOfWar.addStaticVisionSource({
           x: site.x,
@@ -348,6 +359,7 @@ async function bootstrap() {
       assetBank,
       sharedUniforms,
       map,
+      nav,
       worldProps.treeManager,
       worldProps.economyNodes,
       worldProps.enemyBuildings,
@@ -675,6 +687,13 @@ async function bootstrap() {
     pointerDownY = e.clientY;
     pointerDownBtn = e.button;
     isBoxSelecting = false;
+    // Keep receiving the drag even when the button is released over a HUD panel
+    canvas.setPointerCapture(e.pointerId);
+  });
+  canvas.addEventListener('pointercancel', () => {
+    pointerDownBtn = -1;
+    isBoxSelecting = false;
+    selectionBoxEl.classList.add('hidden');
   });
   canvas.addEventListener('pointerup', (e) => {
     const btn = pointerDownBtn;
@@ -747,7 +766,12 @@ async function bootstrap() {
       }
     }
 
-    activeRuntime.lumberjacks.commandOrSelectAt(pt.x, pt.z, btn === 2);
+    activeRuntime.lumberjacks.commandOrSelectAt(
+      pt.x,
+      pt.z,
+      btn === 2,
+      activeRuntime.fogOfWar.isEnabled() ? activeRuntime.fogOfWar.getVisibilityAt : undefined
+    );
   });
 
   // Keyboard shortcuts 1-5 + Escape to cancel building placement
