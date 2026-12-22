@@ -764,7 +764,7 @@ export function buildWorldPropsAndBuildings(
 
       if (!isAreaClearForFoliage(tx, tz, 1.2)) continue;
       const ty = getTerrainHeight(tx, tz);
-      if (ty < WATER_Y + 0.9) continue;
+      if (ty < WATER_Y + 0.2) continue; // Flat meadow is only 0.45 above the water
       getTerrainNormal(tx, tz, tmpNormal);
       if (tmpNormal.y < 0.78) continue; // avoid sheer cliff faces
 

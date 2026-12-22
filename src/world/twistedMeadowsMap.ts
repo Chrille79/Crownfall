@@ -932,7 +932,7 @@ export function buildTwistedMeadowsProps(
       if (nearPond) continue;
 
       const ty = map.getTerrainHeight(tx, tz);
-      if (ty < WATER_Y + 0.8) continue;
+      if (ty < WATER_Y + 0.2) continue; // Flat meadow is only 0.45 above the water
       map.getTerrainNormal(tx, tz, tmpN);
       if (tmpN.y < 0.78) continue;
 
