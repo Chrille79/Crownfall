@@ -3,6 +3,7 @@ import { soundManager } from '../../audio/soundManager';
 import type { ConstructionSite } from '../construction';
 import type { GoldMineNode, StoneQuarryNode } from '../economyNodes';
 import type { HarvestableTree } from '../treeManager';
+import { FOREST_BLOCK_TREE_COUNT } from '../worldMap';
 import type { UnitEffects } from './effects';
 import type { UnitMovement } from './movement';
 import type { UnitSelection } from './selection';
@@ -44,8 +45,16 @@ export function createUnitGathering(
     return best;
   };
 
-  const treeStandPoint = (u: GameUnit, t: HarvestableTree) =>
-    findStandPoint(u, t.x, t.z, Math.max(CHOP_STAND_DIST, 0.72 + getUnitRadius() + 0.12), 10);
+  const treeStandPoint = (u: GameUnit, t: HarvestableTree) => {
+    const tightDist = Math.max(CHOP_STAND_DIST, 0.72 + getUnitRadius() + 0.12);
+    const spot = findStandPoint(u, t.x, t.z, tightDist, 12);
+    if (spot) return spot;
+    // Allow chopping outer trees of a dense (>=3) blocked forest hex from an adjacent passable hex!
+    if (nav.getTreeCountAt(t.x, t.z) >= FOREST_BLOCK_TREE_COUNT) {
+      return findStandPoint(u, t.x, t.z, 2.6, 12);
+    }
+    return null;
+  };
   const stoneStandPoint = (u: GameUnit, s: StoneQuarryNode) =>
     findStandPoint(u, s.x, s.z, Math.max(2.35, 1.35 + getUnitRadius() + 0.2), 12);
   const siteStandPoint = (u: GameUnit, s: ConstructionSite) =>
@@ -376,8 +385,11 @@ export function createUnitGathering(
     }
   };
 
+  const canReachTree = (u: GameUnit, tree: HarvestableTree) => treeStandPoint(u, tree) !== null;
+
   return {
     sendUnitToDeliver,
+    canReachTree,
     assignUnitToTree,
     assignUnitToStone,
     assignUnitToGold,

@@ -352,6 +352,12 @@ async function bootstrap() {
 
     const nav = createHexNavigation(map, worldProps.colliders);
     const { keepDropoffPos, treeManager, economyNodes, enemyBuildings, buildBlockers } = worldProps;
+    nav.syncTrees(treeManager.trees);
+    treeManager.setOnTreeFelled((felledTree) => {
+      if (nav.onTreeFelled(felledTree.x, felledTree.z)) {
+        minimap.refreshTerrain();
+      }
+    });
     const isWithin = (o: { x: number; z: number }, x: number, z: number, dist: number) =>
       Math.hypot(o.x - x, o.z - z) < dist;
     const constructions: ConstructionSystem[] = [];
@@ -526,7 +532,7 @@ async function bootstrap() {
     refreshEconomyUI();
 
     applyTerrainStyle(activeTerrainStyle);
-    minimap.setMap(map);
+    minimap.setMap(map, nav.getTreeCountForCell);
     rebuildCameraButtons(map);
     mapSubtitleEl.textContent = map.subtitle;
     minimapLabelEl.textContent = `${map.name} · ${map.mapSize}×${map.mapSize} m`;

@@ -186,11 +186,10 @@ export function createCollisionSolver(
           if (st.remaining > 0) pushOutFromCircle(u, st.x, st.z, 1.35);
         }
 
-        // 4. Standing trees
-        for (let t = 0; t < treeManager.trees.length; t++) {
-          const tr = treeManager.trees[t];
-          if (tr.state === 'standing') pushOutFromCircle(u, tr.x, tr.z, 0.68);
-        }
+        // 4. Standing trees (spatial hex lookup: checks only own hex + 6 neighbors!)
+        treeManager.forEachNearbyStandingTree(u.pos.x, u.pos.z, (tr) => {
+          pushOutFromCircle(u, tr.x, tr.z, 0.72);
+        });
       }
     }
   };

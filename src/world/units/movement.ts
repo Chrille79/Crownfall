@@ -1,4 +1,5 @@
 import { WATER_Y } from '../mapData';
+import { FOREST_BLOCK_TREE_COUNT } from '../worldMap';
 import type { GameUnit } from './types';
 import type { UnitFactory } from './unitFactory';
 import type { UnitWorld } from './world';
@@ -115,16 +116,21 @@ export function createUnitMovement(world: UnitWorld, { switchUnitAnim, syncCarri
     const dz = tz - u.pos.z;
     const dist = Math.hypot(dx, dz);
     if (dist < 0.05) return;
-    const step = Math.min(dist, spd * dt);
+    const effSpd = spd * nav.getSpeedMultiplierAt(u.pos.x, u.pos.z);
+    const step = Math.min(dist, effSpd * dt);
     const nx = u.pos.x + (dx / dist) * step;
     const nz = u.pos.z + (dz / dist) * step;
     const currentlyDry = nav.isDryGround(u.pos.x, u.pos.z);
-    if (!currentlyDry || nav.isDryGround(nx, nz)) {
+    const currentlyDense = nav.getTreeCountAt(u.pos.x, u.pos.z) >= FOREST_BLOCK_TREE_COUNT;
+    const canEnter = (x: number, z: number) =>
+      (!currentlyDry || nav.isDryGround(x, z)) &&
+      (currentlyDense || nav.getTreeCountAt(x, z) < FOREST_BLOCK_TREE_COUNT);
+    if (canEnter(nx, nz)) {
       u.pos.x = nx;
       u.pos.z = nz;
-    } else if (nav.isDryGround(nx, u.pos.z)) {
+    } else if (canEnter(nx, u.pos.z)) {
       u.pos.x = nx;
-    } else if (nav.isDryGround(u.pos.x, nz)) {
+    } else if (canEnter(u.pos.x, nz)) {
       u.pos.z = nz;
     }
     faceToward(u, tx, tz, dt);

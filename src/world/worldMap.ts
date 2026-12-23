@@ -177,15 +177,27 @@ export function computeBuildingColliderRadius(assetPath: string, scale: number):
 // ============================================================================
 // HEX NAVIGATION (A* around sheer cliffs, deep water & buildings, plus reachability)
 // ============================================================================
+export const FOREST_BLOCK_TREE_COUNT = 3;
+
 export interface HexNavigation {
   /** True if a unit standing at `from` can walk to `to`. */
   isReachable: (fromX: number, fromZ: number, toX: number, toZ: number) => boolean;
-  /** True if world point (x, z) is on passable terrain and not inside a blocked building hex. */
+  /** True if world point (x, z) is on passable terrain and not inside a blocked building or dense forest hex. */
   isWalkablePoint: (x: number, z: number, refHeight?: number) => boolean;
   /** True if world point (x, z) is dry island land (never ocean, pond, non-bridge river, or wet coast). */
   isDryGround: (x: number, z: number) => boolean;
   /** Dynamically mark a newly placed building footprint as blocked for Hex A* pathfinding. */
   addObstacle: (x: number, z: number, radius: number) => void;
+  /** Count standing trees per hex and rebuild walkability regions. */
+  syncTrees: (trees: readonly { x: number; z: number; state: string }[]) => void;
+  /** Decrement standing tree count at (x, z) when felled; returns true if the hex density tier changed. */
+  onTreeFelled: (x: number, z: number) => boolean;
+  /** Number of standing trees in the hex containing (x, z). */
+  getTreeCountAt: (x: number, z: number) => number;
+  /** Number of standing trees in a specific hex cell. */
+  getTreeCountForCell: (cell: HexCell) => number;
+  /** Movement speed multiplier for the hex at (x, z): 0 trees = 1.0, 1 tree = 0.9, 2 trees = 0.8. */
+  getSpeedMultiplierAt: (x: number, z: number) => number;
   /** `to` itself if reachable, otherwise the closest reachable hex center within maxDist of it. */
   resolveReachable: (
     fromX: number,
@@ -218,6 +230,7 @@ export function createHexNavigation(
   };
 
   const blockedCells = new Set<HexCell>();
+  const treeCounts = new Map<HexCell, number>();
   const markObstacleCells = (ox: number, oz: number, radius: number) => {
     if (radius < 1.65) return;
     const blockR = radius * 0.88;
@@ -285,7 +298,23 @@ export function createHexNavigation(
     c.biome !== 'stone_grass_peak' &&
     !(c.biome === 'coast' && popcount6(c.waterEdgeMask ?? 0) >= 3);
 
-  const isCellPassable = (c: HexCell) => !blockedCells.has(c) && isTerrainDry(c);
+  const getTreeCountForCell = (c: HexCell): number => treeCounts.get(c) ?? 0;
+
+  const getTreeCountAt = (x: number, z: number): number => {
+    const c = cellAt(x, z);
+    return c ? (treeCounts.get(c) ?? 0) : 0;
+  };
+
+  const getSpeedMultiplierAt = (x: number, z: number): number => {
+    const tc = getTreeCountAt(x, z);
+    if (tc <= 0) return 1.0;
+    if (tc === 1) return 0.9;
+    if (tc === 2) return 0.8;
+    return 0.65;
+  };
+
+  const isCellPassable = (c: HexCell) =>
+    !blockedCells.has(c) && getTreeCountForCell(c) < FOREST_BLOCK_TREE_COUNT && isTerrainDry(c);
 
   // Symmetric between passable cells, which is what makes the region lookup below exact.
   const canStep = (from: HexCell, to: HexCell): boolean => {
@@ -323,6 +352,32 @@ export function createHexNavigation(
     const before = blockedCells.size;
     markObstacleCells(x, z, radius);
     if (blockedCells.size !== before) rebuildRegions();
+  };
+
+  const syncTrees = (trees: readonly { x: number; z: number; state: string }[]) => {
+    treeCounts.clear();
+    for (let i = 0; i < trees.length; i++) {
+      const t = trees[i];
+      if (t.state !== 'standing') continue;
+      const c = cellAt(t.x, t.z);
+      if (!c) continue;
+      treeCounts.set(c, (treeCounts.get(c) ?? 0) + 1);
+    }
+    rebuildRegions();
+  };
+
+  const onTreeFelled = (x: number, z: number): boolean => {
+    const c = cellAt(x, z);
+    if (!c) return false;
+    const prev = treeCounts.get(c) ?? 0;
+    if (prev <= 0) return false;
+    const next = prev - 1;
+    if (next === 0) treeCounts.delete(c);
+    else treeCounts.set(c, next);
+
+    const unlocked = prev >= FOREST_BLOCK_TREE_COUNT && next < FOREST_BLOCK_TREE_COUNT;
+    if (unlocked) rebuildRegions();
+    return unlocked || next === 0;
   };
 
   const isDryGround = (x: number, z: number): boolean => {
@@ -416,7 +471,9 @@ export function createHexNavigation(
       for (let e = 0; e < 6; e++) {
         const nb = map.getHexNeighbor(cur, e);
         if (!nb || closed.has(nb) || !canStep(cur, nb)) continue;
-        const stepCost = nb.biome === 'road' ? 4.1 : 4.5; // Slight natural preference for roads!
+        const baseCost = nb.biome === 'road' ? 4.1 : 4.5; // Slight natural preference for roads!
+        const tc = getTreeCountForCell(nb);
+        const stepCost = tc === 0 ? baseCost : tc === 1 ? baseCost * 1.35 : baseCost * 1.8;
         const tentG = curG + stepCost;
         const knownG = gScore.get(nb);
         if (knownG !== undefined && tentG >= knownG) continue;
@@ -439,7 +496,19 @@ export function createHexNavigation(
     return waypoints.reverse();
   };
 
-  return { isReachable, isWalkablePoint, isDryGround, addObstacle, resolveReachable, findPath };
+  return {
+    isReachable,
+    isWalkablePoint,
+    isDryGround,
+    addObstacle,
+    syncTrees,
+    onTreeFelled,
+    getTreeCountAt,
+    getTreeCountForCell,
+    getSpeedMultiplierAt,
+    resolveReachable,
+    findPath,
+  };
 }
 
 export function getDemoValleyMap(): WorldMapData {

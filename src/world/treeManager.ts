@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { AssetBank } from './assets';
+import { HEX_NEIGHBOR_DIRS, HEX_R } from './mapData';
 
 export interface HarvestableTree {
   id: number;
@@ -76,6 +77,8 @@ export interface InteractiveTreeManager {
     swingDirX: number,
     swingDirZ: number
   ) => { felled: boolean; log: GroundLog | null };
+  setOnTreeFelled: (cb: ((tree: HarvestableTree) => void) | null) => void;
+  forEachNearbyStandingTree: (x: number, z: number, visitor: (tree: HarvestableTree) => void) => void;
   pickupLog: (log: GroundLog) => void;
   update: (dt: number) => void;
 }
@@ -89,10 +92,27 @@ export function createInteractiveTreeManager(bank: AssetBank): InteractiveTreeMa
   group.name = 'InteractiveStumpsAndLogsGroup';
 
   const trees: HarvestableTree[] = [];
+  const hexBuckets = new Map<string, HarvestableTree[]>();
   const fallingTrees: HarvestableTree[] = [];
   const shakingTrees: HarvestableTree[] = [];
   const stumps: ActiveStump[] = [];
   const groundLogs: GroundLog[] = [];
+  let onTreeFelledCb: ((tree: HarvestableTree) => void) | null = null;
+
+  const worldToHexCoords = (wx: number, wz: number): [number, number] => {
+    const qf = ((Math.sqrt(3) / 3) * wx - (1 / 3) * wz) / HEX_R;
+    const rf = ((2 / 3) * wz) / HEX_R;
+    const sf = -qf - rf;
+    let q = Math.round(qf);
+    let r = Math.round(rf);
+    const s = Math.round(sf);
+    const dq = Math.abs(q - qf);
+    const dr = Math.abs(r - rf);
+    const ds = Math.abs(s - sf);
+    if (dq > dr && dq > ds) q = -r - s;
+    else if (dr > ds) r = -q - s;
+    return [q, r];
+  };
 
   let nextTreeId = 1;
   let nextLogId = 1;
@@ -179,7 +199,7 @@ export function createInteractiveTreeManager(bank: AssetBank): InteractiveTreeMa
     registerInstancedTrees(kind, mesh, entries) {
       for (let i = 0; i < entries.length; i++) {
         const e = entries[i];
-        trees.push({
+        const entry: HarvestableTree = {
           id: nextTreeId++,
           kind,
           mesh,
@@ -201,7 +221,38 @@ export function createInteractiveTreeManager(bank: AssetBank): InteractiveTreeMa
           fallDirX: 1,
           fallDirZ: 0,
           claimedBy: null,
-        });
+        };
+        trees.push(entry);
+        const [hq, hr] = worldToHexCoords(e.x, e.z);
+        const key = `${hq},${hr}`;
+        let bucket = hexBuckets.get(key);
+        if (!bucket) {
+          bucket = [];
+          hexBuckets.set(key, bucket);
+        }
+        bucket.push(entry);
+      }
+    },
+
+    setOnTreeFelled(cb) {
+      onTreeFelledCb = cb;
+    },
+
+    forEachNearbyStandingTree(x, z, visitor) {
+      const [hq, hr] = worldToHexCoords(x, z);
+      const center = hexBuckets.get(`${hq},${hr}`);
+      if (center) {
+        for (let i = 0; i < center.length; i++) {
+          if (center[i].state === 'standing') visitor(center[i]);
+        }
+      }
+      for (let e = 0; e < 6; e++) {
+        const [dq, dr] = HEX_NEIGHBOR_DIRS[e];
+        const nb = hexBuckets.get(`${hq + dq},${hr + dr}`);
+        if (!nb) continue;
+        for (let i = 0; i < nb.length; i++) {
+          if (nb[i].state === 'standing') visitor(nb[i]);
+        }
       }
     },
 
@@ -255,6 +306,7 @@ export function createInteractiveTreeManager(bank: AssetBank): InteractiveTreeMa
         fallingTrees.push(tree);
         spawnStump(tree);
         const log = spawnGroundLog(tree, dx, dz);
+        onTreeFelledCb?.(tree);
         return { felled: true, log };
       }
 
