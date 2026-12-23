@@ -9,10 +9,13 @@ export type WorkerCommandMode = 'idle' | 'wood' | 'stone' | 'gold';
 export type UnitType = 'worker' | 'knight' | 'archer';
 export type UnitTeam = 'blue' | 'red';
 
-export const UNIT_COSTS: Record<UnitType, { gold: number; wood: number; food: number; requiresBarracks: boolean; label: string }> = {
-  worker: { gold: 50, wood: 0, food: 1, requiresBarracks: false, label: 'Arbetare' },
-  knight: { gold: 90, wood: 20, food: 2, requiresBarracks: true, label: 'Riddare' },
-  archer: { gold: 80, wood: 30, food: 1, requiresBarracks: true, label: 'Bågskytt' },
+export const UNIT_COSTS: Record<
+  UnitType,
+  { gold: number; wood: number; food: number; trainSeconds: number; label: string; icon: string }
+> = {
+  worker: { gold: 50, wood: 0, food: 1, trainSeconds: 12, label: 'Arbetare', icon: '🪓' },
+  knight: { gold: 90, wood: 20, food: 2, trainSeconds: 20, label: 'Riddare', icon: '🛡️' },
+  archer: { gold: 80, wood: 30, food: 1, trainSeconds: 16, label: 'Bågskytt', icon: '🏹' },
 };
 
 export const STARTING_RESOURCES: Record<ResourceKind, number> = { wood: 100, stone: 50, gold: 250 };
@@ -137,7 +140,10 @@ export interface UnitSystem {
     viewportW: number,
     viewportH: number
   ) => number;
-  spawnUnit: (unitType: UnitType, x: number, z: number, team?: UnitTeam) => void;
+  /** A newly trained unit steps out of `building` and takes a free place in front of it. */
+  spawnUnit: (unitType: UnitType, building: EnemyBuilding) => void;
+  /** Selects only `u`, or nobody. */
+  selectOnly: (u: GameUnit | null) => void;
   assignWorkerToBuild: (site: ConstructionSite) => void;
   commandOrSelectAt: (
     x: number,

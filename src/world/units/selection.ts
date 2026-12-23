@@ -47,6 +47,13 @@ export function createUnitSelection({ units, onSelectionChange }: UnitWorld) {
     soundManager.playUI('selectUnit');
   };
 
+  const selectOnly = (unit: GameUnit | null) => {
+    for (const u of units) {
+      if (u.team === 'blue') u.selected = u === unit;
+    }
+    refreshSelectionRings();
+  };
+
   const tmpProj = new THREE.Vector3();
   const selectInScreenRect = (
     minX: number,
@@ -81,5 +88,5 @@ export function createUnitSelection({ units, onSelectionChange }: UnitWorld) {
     return inside.length;
   };
 
-  return { refreshSelectionRings, getSelectedBlueUnits, selectAll, selectArmy, selectInScreenRect };
+  return { refreshSelectionRings, getSelectedBlueUnits, selectAll, selectArmy, selectOnly, selectInScreenRect };
 }

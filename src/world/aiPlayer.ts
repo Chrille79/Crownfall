@@ -1,5 +1,6 @@
 import { BUILDING_BLUEPRINTS, type BuildingKind, type ConstructionSite } from './construction';
 import type { EnemyBuilding, EnemyBuildingsManager } from './enemyBuildings';
+import { createTrainingSystem } from './training';
 import {
   STARTING_RESOURCES,
   UNIT_COSTS,
@@ -12,8 +13,8 @@ import {
 import type { HexNavigation, WorldMapData } from './worldMap';
 
 /**
- * Computer opponent for the red team. It pays the same prices, has the same food limit and gathers with
- * the same workers as the player. What it knows without scouting is where the player's buildings are, and when
+ * Computer opponent for the red team. It pays the same prices, has the same food limit and training
+ * times and gathers with the same workers as the player. What it knows without scouting is where the player's buildings are, and when
  * the player has no soldiers left.
  */
 export interface AiPlayer {
@@ -32,7 +33,6 @@ export interface AiStatus {
 }
 
 const THINK_INTERVAL = 0.75;
-const TRAIN_INTERVAL = 4;
 const FIRST_ATTACK_TIME = 210;
 const REGROUP_TIME = 45; // Pause between a finished attack and the next one
 const FIRST_WAVE_SIZE = 5;
@@ -43,6 +43,8 @@ const EARLY_WORKERS = 8; // Before the barracks stands
 const MAX_WORKERS = 12;
 const MAX_FOOD = 48;
 const MAX_TOWERS = 2;
+const EXPAND_GOLD = 260; // Income is outgrowing the training buildings: build one more
+const MAX_TRAINING_BUILDINGS = 2; // Of each kind
 const BASE_THREAT_RANGE = 26;
 
 type Point = { x: number; z: number };
@@ -62,9 +64,17 @@ export function createAiPlayer(
   const resources = { ...STARTING_RESOURCES };
   let foodCapacity = startFoodCapacity;
 
+  const training = createTrainingSystem({
+    team: 'red',
+    buildings,
+    units,
+    resources,
+    getFoodCapacity: () => foodCapacity,
+  });
+  const foodUsed = () => units.getFoodUsed('red') + training.getReservedFood();
+
   let clock = 0;
   let thinkTimer = 0;
-  let trainTimer = 0;
   let nextAttackAt = FIRST_ATTACK_TIME;
   let wavesLaunched = 0;
   let wave = new Set<GameUnit>();
@@ -84,6 +94,8 @@ export function createAiPlayer(
 
   const liveSites = (kind?: BuildingKind) =>
     construction.getSites().filter((s) => !s.destroyed && (!kind || s.kind === kind));
+
+  const hasCompleted = (kind: BuildingKind) => liveSites(kind).some((s) => s.completed);
 
   const canAffordBuilding = (kind: BuildingKind) =>
     resources.wood >= BUILDING_BLUEPRINTS[kind].woodCost && resources.stone >= BUILDING_BLUEPRINTS[kind].stoneCost;
@@ -145,7 +157,14 @@ export function createAiPlayer(
     if (base.lumberMill?.destroyed && liveSites('lumbermill').length === 0) return 'lumbermill';
     const hasBarracks = liveSites('barracks').length > 0;
     if (!hasBarracks && workers.length >= 6) return 'barracks';
-    if (foodCapacity < MAX_FOOD && units.getFoodUsed('red') + 3 > foodCapacity) return 'farm';
+    if (foodCapacity < MAX_FOOD && foodUsed() + 3 > foodCapacity) return 'farm';
+    if (hasBarracks && army.length >= 2 && liveSites('archeryrange').length === 0) return 'archeryrange';
+    if (hasBarracks && resources.gold > EXPAND_GOLD) {
+      const fewest = (['barracks', 'archeryrange'] as const).reduce((a, b) =>
+        liveSites(b).length < liveSites(a).length ? b : a
+      );
+      if (liveSites(fewest).length < MAX_TRAINING_BUILDINGS) return fewest;
+    }
     if (hasBarracks && army.length >= 4 && liveSites('tower').length < MAX_TOWERS) return 'tower';
     return null;
   };
@@ -194,32 +213,29 @@ export function createAiPlayer(
     }
   };
 
-  const train = (type: UnitType): boolean => {
-    const cost = UNIT_COSTS[type];
-    if (resources.gold < cost.gold || resources.wood < cost.wood) return false;
-    if (units.getFoodUsed('red') + cost.food > foodCapacity) return false;
-    const spawn = type === 'worker' ? base.keepDropoffPos : construction.getBarracksSpawnPoint();
-    if (!spawn) return false;
-    resources.gold -= cost.gold;
-    resources.wood -= cost.wood;
-    units.spawnUnit(type, spawn.x, spawn.z, 'red');
-    trainTimer = TRAIN_INTERVAL;
-    return true;
-  };
-
   const manageTraining = (workers: GameUnit[], army: GameUnit[], wanted: BuildingKind | null) => {
-    if (trainTimer > 0) return;
-    const hasBarracks = construction.hasCompletedBarracks();
+    // One order at a time per building, so that no gold is tied up in a queue
+    const idle = training.getQueues().filter((q) => q.count === 0);
+    const hasBarracks = hasCompleted('barracks');
     // A bigger workforce first, then workers and soldiers side by side
     const workerGoal = !hasBarracks ? EARLY_WORKERS : Math.min(MAX_WORKERS, EARLY_WORKERS + Math.floor(army.length / 2));
-    if (workers.length < workerGoal && train('worker')) return;
-    if (!hasBarracks) return;
-    const knights = army.filter((u) => u.unitType === 'knight').length;
-    const type: UnitType = knights <= army.length - knights ? 'knight' : 'archer';
+    const keepQueue = idle.find((q) => q.unitType === 'worker');
+    if (keepQueue && workers.length < workerGoal) training.enqueue(keepQueue.building);
+
     // Never spend the wood that an essential building is waiting for
     const reserved = wanted && wanted !== 'tower' ? BUILDING_BLUEPRINTS[wanted].woodCost : 0;
-    if (resources.wood - UNIT_COSTS[type].wood < reserved) return;
-    train(type);
+    const count = (type: UnitType) =>
+      army.filter((u) => u.unitType === type).length +
+      training.getQueues().reduce((n, q) => n + (q.unitType === type ? q.count : 0), 0);
+    const soldiers = idle
+      .filter((q) => q.unitType !== 'worker')
+      .sort((a, b) => count(a.unitType) - count(b.unitType));
+    for (const { unitType, building } of soldiers) {
+      const other: UnitType = unitType === 'knight' ? 'archer' : 'knight';
+      const canMakeOther = hasCompleted(other === 'knight' ? 'barracks' : 'archeryrange');
+      if (canMakeOther && count(unitType) > count(other) + 1) continue; // Keep the army mixed
+      if (resources.wood - UNIT_COSTS[unitType].wood >= reserved) training.enqueue(building);
+    }
   };
 
   // ---------------------------------------------------------------- Army
@@ -349,7 +365,7 @@ export function createAiPlayer(
     },
     update(dt) {
       clock += dt;
-      trainTimer = Math.max(0, trainTimer - dt);
+      training.update(dt);
       thinkTimer -= dt;
       if (thinkTimer > 0) return;
       thinkTimer = THINK_INTERVAL;

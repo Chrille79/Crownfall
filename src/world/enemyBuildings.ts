@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { AssetBank } from './assets';
-import type { UnitTeam } from './units/types';
+import type { UnitTeam, UnitType } from './units/types';
 
 /** Any destructible building. Both teams' buildings live in the same manager; check `team`. */
 export interface EnemyBuilding {
@@ -23,6 +23,7 @@ export interface EnemyBuilding {
   towerCooldown: number;
   bountyGold: number;
   foodBonus: number; // Food capacity the owner loses if it falls
+  trains: UnitType | null; // Set once the building is finished
   hidden: boolean; // Built out of the player's sight and not discovered yet
 }
 
@@ -42,6 +43,7 @@ export interface EnemyBuildingsManager {
     isTower?: boolean;
     bountyGold?: number;
     foodBonus?: number;
+    trains?: UnitType;
     hidden?: boolean;
     mesh: THREE.Object3D;
   }) => EnemyBuilding;
@@ -86,6 +88,7 @@ export function createEnemyBuildingsManager(bank: AssetBank): EnemyBuildingsMana
         towerCooldown: 0.4,
         bountyGold: params.bountyGold ?? (params.isKeep ? 150 : 40),
         foodBonus: params.foodBonus ?? 0,
+        trains: params.trains ?? null,
         hidden: params.hidden ?? false,
       };
       buildings.push(b);

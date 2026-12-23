@@ -8,7 +8,7 @@ import type { AnimatedPart } from './propsAndBuildings';
 import type { UnitTeam } from './units/types';
 import type { WorldMapData } from './worldMap';
 
-export type BuildingKind = 'farm' | 'barracks' | 'tower' | 'lumbermill';
+export type BuildingKind = 'farm' | 'barracks' | 'archeryrange' | 'tower' | 'lumbermill';
 
 export interface BuildingBlueprint {
   kind: BuildingKind;
@@ -52,7 +52,21 @@ export const BUILDING_BLUEPRINTS: Record<BuildingKind, BuildingBlueprint> = {
     buildTimeSec: 5.5,
     visionRadius: 18,
     foodBonus: BUILDING_STATS.barracks.foodBonus,
-    desc: 'Tränar soldater',
+    desc: 'Tränar Riddare',
+  },
+  archeryrange: {
+    kind: 'archeryrange',
+    name: 'Skyttebana',
+    icon: '🏹',
+    asset: 'buildings/blue/building_archeryrange_blue.gltf',
+    scale: 3.65,
+    woodCost: 60,
+    stoneCost: 0,
+    maxHp: BUILDING_STATS.archeryrange.maxHp,
+    buildTimeSec: 5.0,
+    visionRadius: 18,
+    foodBonus: BUILDING_STATS.archeryrange.foodBonus,
+    desc: 'Tränar Bågskyttar',
   },
   tower: {
     kind: 'tower',
@@ -117,11 +131,8 @@ export interface ConstructionSystem {
   handleDestroyed: (b: EnemyBuilding) => void;
   advanceConstruction: (site: ConstructionSite, workDt: number) => boolean;
   findNearestIncompleteSite: (fromX: number, fromZ: number) => ConstructionSite | null;
-  hasCompletedBarracks: () => boolean;
-  getBarracksSpawnPoint: () => THREE.Vector3 | null;
   getExtraLumberDropoffs: () => THREE.Vector3[];
   getSites: () => readonly ConstructionSite[];
-  hitTestCompletedBuilding: (wx: number, wz: number) => BuildingKind | null;
   update: (dt: number, fowQuery?: (x: number, z: number) => { explored: number; visible: number }) => void;
 }
 
@@ -390,6 +401,7 @@ export function createConstructionSystem(
         site.root.remove(site.scaffoldingMesh, site.ringMesh);
         site.building.foodBonus = bp.foodBonus;
         site.building.isTower = site.kind === 'tower';
+        site.building.trains = BUILDING_STATS[site.kind].trains ?? null;
 
         // Special per-building completion touches!
         if (site.kind === 'farm') {
@@ -436,18 +448,6 @@ export function createConstructionSystem(
       }
       return best;
     },
-    hasCompletedBarracks() {
-      return sites.some((s) => s.completed && !s.destroyed && s.kind === 'barracks');
-    },
-    getBarracksSpawnPoint() {
-      for (let i = sites.length - 1; i >= 0; i--) {
-        const s = sites[i];
-        if (s.completed && !s.destroyed && s.kind === 'barracks') {
-          return new THREE.Vector3(s.x + 3.8, s.y, s.z + 3.2);
-        }
-      }
-      return null;
-    },
     getExtraLumberDropoffs() {
       return sites
         .filter((s) => s.completed && !s.destroyed && s.kind === 'lumbermill')
@@ -455,13 +455,6 @@ export function createConstructionSystem(
     },
     getSites() {
       return sites;
-    },
-    hitTestCompletedBuilding(wx, wz) {
-      for (const s of sites) {
-        if (!s.completed || s.destroyed) continue;
-        if (Math.hypot(s.x - wx, s.z - wz) < 4.2) return s.kind;
-      }
-      return null;
     },
     update(_dt, fowQuery) {
       // Gentle pulse on active construction site rings
