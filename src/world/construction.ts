@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { AssetBank } from './assets';
 import type { EnemyBuilding, EnemyBuildingsManager } from './enemyBuildings';
 import type { FogOfWarSystem } from './fogOfWar';
+import { BUILDING_STATS } from './gameRules';
 import { HEX_R, HEX_SCALE_XZ, hexToWorld } from './mapData';
 import type { AnimatedPart } from './propsAndBuildings';
 import type { UnitTeam } from './units/types';
@@ -33,10 +34,10 @@ export const BUILDING_BLUEPRINTS: Record<BuildingKind, BuildingBlueprint> = {
     scale: 3.65,
     woodCost: 40,
     stoneCost: 0,
-    maxHp: 625,
+    maxHp: BUILDING_STATS.farm.maxHp,
     buildTimeSec: 4.0,
     visionRadius: 15,
-    foodBonus: 6,
+    foodBonus: BUILDING_STATS.farm.foodBonus,
     desc: '+6 Mat',
   },
   barracks: {
@@ -47,10 +48,10 @@ export const BUILDING_BLUEPRINTS: Record<BuildingKind, BuildingBlueprint> = {
     scale: 3.85,
     woodCost: 60,
     stoneCost: 30,
-    maxHp: 1250,
+    maxHp: BUILDING_STATS.barracks.maxHp,
     buildTimeSec: 5.5,
     visionRadius: 18,
-    foodBonus: 0,
+    foodBonus: BUILDING_STATS.barracks.foodBonus,
     desc: 'Tränar soldater',
   },
   tower: {
@@ -61,10 +62,10 @@ export const BUILDING_BLUEPRINTS: Record<BuildingKind, BuildingBlueprint> = {
     scale: 3.55,
     woodCost: 30,
     stoneCost: 40,
-    maxHp: 1000,
+    maxHp: BUILDING_STATS.tower.maxHp,
     buildTimeSec: 4.5,
     visionRadius: 26,
-    foodBonus: 0,
+    foodBonus: BUILDING_STATS.tower.foodBonus,
     desc: 'Skjuter fiender, stor sikt',
   },
   lumbermill: {
@@ -75,10 +76,10 @@ export const BUILDING_BLUEPRINTS: Record<BuildingKind, BuildingBlueprint> = {
     scale: 3.65,
     woodCost: 50,
     stoneCost: 0,
-    maxHp: 700,
+    maxHp: BUILDING_STATS.lumbermill.maxHp,
     buildTimeSec: 4.2,
     visionRadius: 15,
-    foodBonus: 0,
+    foodBonus: BUILDING_STATS.lumbermill.foodBonus,
     desc: 'Lämna Trä',
   },
 };

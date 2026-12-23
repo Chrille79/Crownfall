@@ -80,7 +80,7 @@ export interface WorldPropsResult {
   redBase?: {
     lumberDropoffPos: THREE.Vector3;
     keepDropoffPos: THREE.Vector3;
-    lumberMill: EnemyBuilding;
+    lumberMill?: EnemyBuilding;
   };
   foodCapacity: number; // Per team
 }
