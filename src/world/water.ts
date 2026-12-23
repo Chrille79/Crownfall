@@ -1,5 +1,21 @@
-import * as THREE from 'three';
+import * as THREE from 'three/webgpu';
+import {
+  Fn,
+  clamp,
+  cos,
+  float,
+  materialColor,
+  mix,
+  positionWorld,
+  select,
+  sin,
+  smoothstep,
+  uv,
+  vec3,
+  vec4,
+} from 'three/tsl';
 import { AssetBank, enhanceStylizedMaterial } from './assets';
+import { createCloudShadowNode } from './tslShaders';
 import {
   HEX_SCALE_XZ,
   HEX_SCALE_Y,
@@ -221,9 +237,37 @@ export function buildWaterSystem(
     };
   }
 
+  const applyWaterShimmer = (mat: THREE.MeshStandardMaterial) => {
+    const nodeMat = mat as unknown as THREE.MeshStandardNodeMaterial;
+    const isWaterMask = Fn(() => {
+      const texUv = uv();
+      const inU = texUv.x.lessThan(0.25);
+      const inV = texUv.y.greaterThan(0.24).and(texUv.y.lessThan(0.51));
+      return select(inU.and(inV), float(1.0), float(0.0));
+    })();
+
+    const cloudFactor = createCloudShadowNode(sharedUniforms);
+    nodeMat.colorNode = Fn(() => {
+      const base = materialColor.rgb.mul(cloudFactor);
+      const t = sharedUniforms.uTime;
+      const wp = positionWorld.xz;
+      const w1 = sin(wp.x.mul(0.85).add(t.mul(1.85)).add(wp.y.mul(0.45)));
+      const w2 = cos(wp.y.mul(0.95).sub(t.mul(1.45)).add(wp.x.mul(0.35)));
+      const crest = smoothstep(0.55, 0.96, w1.mul(0.55).add(w2.mul(0.45)).mul(0.5).add(0.5));
+      const shimmerCol = mix(base.mul(0.95), base.mul(1.22).add(vec3(0.04, 0.08, 0.11)), crest.mul(0.42));
+      const nightDim = clamp(float(1.0).sub(sharedUniforms.uNightFactor.mul(0.22)), 0.72, 1.0);
+      const animatedWater = shimmerCol.mul(nightDim);
+      return vec4(mix(base, animatedWater, isWaterMask), materialColor.a);
+    })();
+
+    nodeMat.roughnessNode = mix(float(0.72), float(0.16), isWaterMask);
+    nodeMat.metalnessNode = mix(float(0.03), float(0.12), isWaterMask);
+  };
+
   const originalMat = enhanceStylizedMaterial(sampleWater.material, sharedUniforms, {
     roughness: 0.72,
   });
+  applyWaterShimmer(originalMat);
 
   let emeraldMat = originalMat;
   if (sampleWater.material.map) {
@@ -234,6 +278,7 @@ export function buildWaterSystem(
       emeraldMat = enhanceStylizedMaterial(cloned, sharedUniforms, {
         roughness: 0.72,
       });
+      applyWaterShimmer(emeraldMat);
     }
   }
 

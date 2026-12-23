@@ -147,19 +147,27 @@ function buildTwistedMeadowsHexCells(): HexCell[] {
   const cells: HexCell[] = [];
   const map = new Map<string, HexCell>();
 
-  // Step 1: Populate clean 220×220 m hex footprint with 180° symmetric elevation & biomes
+  // Step 1: Populate organic 180°-symmetric island hex footprint surrounded by open ocean!
+  const islandRadius = TM_HALF_MAP - 1.5;
   for (let r = -32; r <= 32; r++) {
     for (let q = -42; q <= 42; q++) {
       const { x: cx, z: cz } = hexToWorld(q, r);
-      if (Math.abs(cx) > TM_HALF_MAP - 3.5 || Math.abs(cz) > TM_HALF_MAP - 3.5) continue;
+      if (Math.abs(cx) > TM_HALF_MAP - 2.0 || Math.abs(cz) > TM_HALF_MAP - 2.0) continue;
 
-      let level = 1.0;
-      let biome: HexBiome = 'grass';
-
-      // Use 180°-symmetric noise so both halves are 100% balanced!
+      // Use 180°-symmetric noise so both halves of the island are 100% fair & mirrored!
       const sx = cx >= 0 ? cx : -cx;
       const sz = cx >= 0 ? cz : -cz;
       const symNoise = noise2D(sx * 0.045 + 3.1, sz * 0.045 + 7.4);
+
+      // Rounded superellipse island contour with organic symmetric coves & headlands
+      const nx = cx / islandRadius;
+      const nz = cz / islandRadius;
+      const superDist = Math.pow(Math.pow(Math.abs(nx), 4) + Math.pow(Math.abs(nz), 4), 0.25);
+      const coastJitter = (symNoise - 0.5) * 0.055;
+      if (superDist + coastJitter > 1.0) continue;
+
+      let level = 1.0;
+      let biome: HexBiome = 'grass';
 
       // 1. Mostly FLAT Warcraft III Battlefield (level = 1.0 across all 4 bases, expansions & open meadows!)
       // Compact stone Keep plinth directly under Blue & Red Keeps
@@ -169,23 +177,23 @@ function buildTwistedMeadowsHexCells(): HexCell[] {
         biome = 'citadel';
       }
 
-      // 2. Crisp Impassable Corner Cliff Framing ONLY right at the far outer edges behind the Gold Mines
+      // 2. Dramatic Headland Sea Cliffs framing the 4 outer corners behind the Gold Mines
       const dBlue = Math.hypot(cx - TM_BLUE_BASE.x, cz - TM_BLUE_BASE.z);
       const dRed = Math.hypot(cx - TM_RED_BASE.x, cz - TM_RED_BASE.z);
       const dNW = Math.hypot(cx - TM_NW_EXP.x, cz - TM_NW_EXP.z);
       const dSE = Math.hypot(cx - TM_SE_EXP.x, cz - TM_SE_EXP.z);
-      const edgeDist = Math.max(Math.abs(cx), Math.abs(cz));
       const cornerSum = Math.abs(cx) + Math.abs(cz);
       if (
-        (edgeDist > TM_HALF_MAP - 9.0 || cornerSum > TM_MAP_SIZE - 30) &&
-        dBlue > 28 &&
-        dRed > 28 &&
-        dNW > 23 &&
-        dSE > 23
+        superDist > 0.90 &&
+        cornerSum > 142 &&
+        dBlue > 27 &&
+        dRed > 27 &&
+        dNW > 22 &&
+        dSE > 22
       ) {
-        if (edgeDist > TM_HALF_MAP - 7.5 || symNoise > 0.56) {
+        if (superDist > 0.935 || symNoise > 0.54) {
           level = 2.0;
-          biome = symNoise > 0.62 ? 'stone_grass_peak' : 'stone_cliff';
+          biome = symNoise > 0.60 ? 'stone_grass_peak' : 'stone_cliff';
         }
       }
 
@@ -231,14 +239,47 @@ function buildTwistedMeadowsHexCells(): HexCell[] {
     return map.get(`${cell.q + dq},${cell.r + dr}`);
   };
 
-  // Step 2: Clean coast bitmasks around the 2 flank ponds so KayKit hex_coast_A..D auto-tile seamlessly!
+  // Step 2: Trim isolated 1-hex ocean nubs & auto-tile sandy KayKit beaches around BOTH the island perimeter AND flank ponds!
+  for (let i = cells.length - 1; i >= 0; i--) {
+    const cell = cells[i];
+    let presentNbs = 0;
+    for (let e = 0; e < 6; e++) {
+      if (getNeighbor(cell, e)) presentNbs++;
+    }
+    if (presentNbs <= 2) {
+      map.delete(`${cell.q},${cell.r}`);
+      cells.splice(i, 1);
+    }
+  }
+
+  // Turn flat outer-perimeter grass hexes bordering the open ocean into sandy KayKit coast tiles!
+  for (const cell of cells) {
+    if (cell.biome === 'grass' && cell.level <= 1.05) {
+      let oceanMask = 0;
+      let oceanCount = 0;
+      for (let e = 0; e < 6; e++) {
+        const nb = getNeighbor(cell, e);
+        if (!nb || nb.biome === 'water') {
+          oceanMask |= 1 << e;
+          oceanCount++;
+        }
+      }
+      if (oceanCount >= 1 && oceanCount <= 4) {
+        cell.biome = 'coast';
+        cell.waterEdgeMask = oceanMask;
+      } else if (oceanCount >= 5) {
+        cell.biome = 'water';
+      }
+    }
+  }
+
   for (const cell of cells) {
     if (cell.biome === 'coast') {
       let mask = 0;
       let count = 0;
       for (let e = 0; e < 6; e++) {
         const nb = getNeighbor(cell, e);
-        if (nb && nb.biome === 'water') {
+        if (!nb || nb.biome === 'water') {
           mask |= 1 << e;
           count++;
         }
@@ -1004,6 +1045,21 @@ export function buildTwistedMeadowsProps(
       if (Math.abs(tx) > TM_HALF_MAP - 6 || Math.abs(tz) > TM_HALF_MAP - 6) continue;
       if (!isClear(tx, tz, 1.5)) continue;
       if (isOnAnyRoad(tx, tz, 4.4)) continue;
+
+      // Never plant trees in the ocean, ponds, or on sandy coastal beach tiles!
+      const qf = ((Math.sqrt(3) / 3) * tx - (1 / 3) * tz) / HEX_R;
+      const rf = ((2 / 3) * tz) / HEX_R;
+      const sf = -qf - rf;
+      let tq = Math.round(qf);
+      let tr = Math.round(rf);
+      const ts = Math.round(sf);
+      const tdq = Math.abs(tq - qf);
+      const tdr = Math.abs(tr - rf);
+      const tds = Math.abs(ts - sf);
+      if (tdq > tdr && tdq > tds) tq = -tr - ts;
+      else if (tdr > tds) tr = -tq - ts;
+      const treeCell = map.getHexCell(tq, tr);
+      if (!treeCell || treeCell.biome !== 'grass') continue;
 
       let nearPond = false;
       for (const pond of TM_PONDS) {

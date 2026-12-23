@@ -82,7 +82,7 @@ export function createMinimap(
   });
 
   const bakeTerrainBase = (map: WorldMapData) => {
-    baseCtx.fillStyle = '#1b1d20';
+    baseCtx.fillStyle = '#164d85';
     baseCtx.fillRect(0, 0, SIZE, SIZE);
 
     const hexPxR = Math.max(2.2, (2.6 / map.mapSize) * SIZE * 1.15);

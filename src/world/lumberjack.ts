@@ -1550,8 +1550,17 @@ export async function buildLumberjackSystem(
     const dist = Math.hypot(dx, dz);
     if (dist < 0.05) return;
     const step = Math.min(dist, spd * dt);
-    u.pos.x += (dx / dist) * step;
-    u.pos.z += (dz / dist) * step;
+    const nx = u.pos.x + (dx / dist) * step;
+    const nz = u.pos.z + (dz / dist) * step;
+    const currentlyDry = nav.isDryGround(u.pos.x, u.pos.z);
+    if (!currentlyDry || nav.isDryGround(nx, nz)) {
+      u.pos.x = nx;
+      u.pos.z = nz;
+    } else if (nav.isDryGround(nx, u.pos.z)) {
+      u.pos.x = nx;
+    } else if (nav.isDryGround(u.pos.x, nz)) {
+      u.pos.z = nz;
+    }
     faceToward(u, tx, tz, dt);
   };
 
@@ -2094,6 +2103,7 @@ export async function buildLumberjackSystem(
       const tryApplyPush = (u: GameUnit, dx: number, dz: number, forceOut = false) => {
         const nx = Math.max(-map.halfMap + 3.5, Math.min(map.halfMap - 3.5, u.pos.x + dx));
         const nz = Math.max(-map.halfMap + 3.5, Math.min(map.halfMap - 3.5, u.pos.z + dz));
+        if (!nav.isDryGround(nx, nz)) return;
         if (forceOut || nav.isWalkablePoint(nx, nz, u.pos.y)) {
           u.pos.x = nx;
           u.pos.z = nz;

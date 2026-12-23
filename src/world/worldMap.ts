@@ -184,6 +184,8 @@ export interface HexNavigation {
   isReachable: (fromX: number, fromZ: number, toX: number, toZ: number) => boolean;
   /** True if world point (x, z) is on passable terrain and not inside a blocked building hex. */
   isWalkablePoint: (x: number, z: number, refHeight?: number) => boolean;
+  /** True if world point (x, z) is dry island land (never ocean, pond, non-bridge river, or wet coast). */
+  isDryGround: (x: number, z: number) => boolean;
   /** Dynamically mark a newly placed building footprint as blocked for Hex A* pathfinding. */
   addObstacle: (x: number, z: number, radius: number) => void;
   /** `to` itself if reachable, otherwise the closest reachable hex center within maxDist of it. */
@@ -231,11 +233,61 @@ export function createHexNavigation(
     markObstacleCells(obs.x, obs.z, obs.radius);
   }
 
-  const isCellPassable = (c: HexCell) =>
-    !blockedCells.has(c) &&
+  const isBridgeCell = (c: HexCell) =>
+    map.bridgeHex !== undefined && c.q === map.bridgeHex[0] && c.r === map.bridgeHex[1];
+
+  const popcount6 = (m: number): number => {
+    let n = 0;
+    for (let i = 0; i < 6; i++) if ((m >> i) & 1) n++;
+    return n;
+  };
+
+  // Outward unit vectors for pointy-top hex edges 0..5 (matching HEX_NEIGHBOR_DIRS angles 60°..360°)
+  const EDGE_NORMALS: [number, number][] = Array.from({ length: 6 }, (_, e) => {
+    const a = ((e + 1) * Math.PI) / 3;
+    return [Math.cos(a), Math.sin(a)];
+  });
+
+  // On KayKit coast tiles, reject points on the water-facing side of the beach so units never wade into sea/ponds!
+  const isCoastWaterSide = (c: HexCell, x: number, z: number): boolean => {
+    const mask = c.waterEdgeMask ?? 0;
+    if (mask === 0) return false;
+    const dx = x - c.cx;
+    const dz = z - c.cz;
+    for (let e = 0; e < 6; e++) {
+      if ((mask & (1 << e)) === 0) continue;
+      const [ex, ez] = EDGE_NORMALS[e];
+      if (dx * ex + dz * ez > HEX_R * 0.14) return true;
+    }
+    return false;
+  };
+
+  // Shift coast hex waypoints slightly inland away from water edges so units walk cleanly on dry grass/sand
+  const dryCenterOf = (c: HexCell): { x: number; z: number } => {
+    if (c.biome !== 'coast' || !c.waterEdgeMask) return { x: c.cx, z: c.cz };
+    let wx = 0;
+    let wz = 0;
+    for (let e = 0; e < 6; e++) {
+      if ((c.waterEdgeMask & (1 << e)) === 0) continue;
+      wx += EDGE_NORMALS[e][0];
+      wz += EDGE_NORMALS[e][1];
+    }
+    const len = Math.hypot(wx, wz);
+    if (len < 0.001) return { x: c.cx, z: c.cz };
+    return {
+      x: c.cx - (wx / len) * (HEX_R * 0.36),
+      z: c.cz - (wz / len) * (HEX_R * 0.36),
+    };
+  };
+
+  const isTerrainDry = (c: HexCell) =>
     c.biome !== 'water' &&
+    (c.biome !== 'river' || isBridgeCell(c)) &&
     c.biome !== 'stone_peak' &&
-    c.biome !== 'stone_grass_peak';
+    c.biome !== 'stone_grass_peak' &&
+    !(c.biome === 'coast' && popcount6(c.waterEdgeMask ?? 0) >= 3);
+
+  const isCellPassable = (c: HexCell) => !blockedCells.has(c) && isTerrainDry(c);
 
   // Symmetric between passable cells, which is what makes the region lookup below exact.
   const canStep = (from: HexCell, to: HexCell): boolean => {
@@ -275,9 +327,17 @@ export function createHexNavigation(
     if (blockedCells.size !== before) rebuildRegions();
   };
 
+  const isDryGround = (x: number, z: number): boolean => {
+    const c = cellAt(x, z);
+    if (!c || !isTerrainDry(c)) return false;
+    if (c.biome === 'coast' && isCoastWaterSide(c, x, z)) return false;
+    return true;
+  };
+
   const isWalkablePoint = (x: number, z: number, refHeight?: number): boolean => {
     const c = cellAt(x, z);
     if (!c || !isCellPassable(c)) return false;
+    if (c.biome === 'coast' && isCoastWaterSide(c, x, z)) return false;
     if (refHeight !== undefined) {
       const h = map.getTerrainHeight(x, z);
       if (Math.abs(h - refHeight) > 1.25) return false;
@@ -314,11 +374,15 @@ export function createHexNavigation(
   };
 
   const resolveReachable = (fromX: number, fromZ: number, toX: number, toZ: number, maxDist = Infinity) => {
-    if (isReachable(fromX, fromZ, toX, toZ)) return { x: toX, z: toZ };
+    if (isReachable(fromX, fromZ, toX, toZ)) {
+      if (isDryGround(toX, toZ)) return { x: toX, z: toZ };
+      const c = cellAt(toX, toZ);
+      if (c) return dryCenterOf(c);
+    }
     const from = startCellAt(fromX, fromZ);
     if (!from) return null;
     const cell = nearestCell(toX, toZ, regionOf.get(from)!, maxDist);
-    return cell ? { x: cell.cx, z: cell.cz } : null;
+    return cell ? dryCenterOf(cell) : null;
   };
 
   const findPath = (startX: number, startZ: number, goalX: number, goalZ: number): { x: number; z: number }[] => {
@@ -369,15 +433,15 @@ export function createHexNavigation(
     const waypoints: { x: number; z: number }[] = [goal];
     let trace = cameFrom.get(goalCell);
     while (trace && trace !== startCell) {
-      waypoints.push({ x: trace.cx, z: trace.cz });
+      waypoints.push(dryCenterOf(trace));
       trace = cameFrom.get(trace);
     }
     // Standing on blocked ground: step onto the walkable start cell first
-    if (cellAt(startX, startZ) !== startCell) waypoints.push({ x: startCell.cx, z: startCell.cz });
+    if (cellAt(startX, startZ) !== startCell) waypoints.push(dryCenterOf(startCell));
     return waypoints.reverse();
   };
 
-  return { isReachable, isWalkablePoint, addObstacle, resolveReachable, findPath };
+  return { isReachable, isWalkablePoint, isDryGround, addObstacle, resolveReachable, findPath };
 }
 
 export function getDemoValleyMap(): WorldMapData {

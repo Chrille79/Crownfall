@@ -1,6 +1,6 @@
 import './style.css';
 import * as THREE from 'three/webgpu';
-import { mix, mrt, normalView, output, pass, uniform, vec4 } from 'three/tsl';
+import { float, mix, mrt, normalView, output, pass, smoothstep, uniform, vec4 } from 'three/tsl';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { bloom } from 'three/examples/jsm/tsl/display/BloomNode.js';
 import { ao } from 'three/examples/jsm/tsl/display/GTAONode.js';
@@ -242,7 +242,7 @@ async function bootstrap() {
   scene.environmentIntensity = 0.10;
   pmrem.dispose();
 
-  const camera = new THREE.PerspectiveCamera(44, window.innerWidth / window.innerHeight, 0.5, 620);
+  const camera = new THREE.PerspectiveCamera(44, window.innerWidth / window.innerHeight, 0.5, 1250);
   const rtsCamera = createRTSCamera(camera, canvas);
 
   // Shared live TSL shader uniforms & persistent FoW texture synchronized across terrain, buildings, foliage, water & units
@@ -251,8 +251,8 @@ async function bootstrap() {
   // Preload curated medieval RTS sound effects asynchronously in background
   soundManager.preload();
 
-  // 2. Build Atmosphere & Clickable RTS Minimap
-  const atmosphere = buildAtmosphere(scene, sharedUniforms);
+  // 2. Build Atmosphere (KayKit Skyboxes + IBL + Animated TSL Island Ocean) & Clickable RTS Minimap
+  const atmosphere = buildAtmosphere(scene, sharedUniforms, renderer);
   const minimap = createMinimap(minimapCanvas, (wx, wz) => {
     rtsCamera.panToWorld(wx, wz);
   });
@@ -320,6 +320,7 @@ async function bootstrap() {
 
     sharedUniforms.uMapSize.value = map.mapSize;
     atmosphere.setMapScale(map.shadowExtent);
+    atmosphere.setMapIsland(map);
     rtsCamera.configureForMap(map);
 
     const root = new THREE.Group();
@@ -557,7 +558,9 @@ async function bootstrap() {
   aoPass.samples.value = 12;
 
   const uAoBlend = uniform(0.76);
-  const aoFactor = mix(1.0, aoPass.getTextureNode().r, uAoBlend);
+  // Fade GTAO smoothly to 0 on the distant ocean & skybox horizon so no half-res depth crease appears on the horizon
+  const aoDepthFade = float(1.0).sub(smoothstep(0.9972, 0.9990, scenePassDepth));
+  const aoFactor = mix(1.0, aoPass.getTextureNode().r, uAoBlend.mul(aoDepthFade));
   const colorWithAo = vec4(scenePassColor.rgb.mul(aoFactor), scenePassColor.a);
 
   const bloomPass = bloom(colorWithAo, 0.08, 0.50, 0.92);
@@ -768,6 +771,7 @@ async function bootstrap() {
       activeRuntime.terrain.terrainMesh,
       activeRuntime.water.group,
       activeRuntime.kaykitTerrain,
+      atmosphere.oceanMesh,
     ];
     const hits = raycaster.intersectObjects(targets, true);
     return hits.length > 0 ? hits[0].point : null;
@@ -951,11 +955,11 @@ async function bootstrap() {
     rtsCamera.update(dt);
     const camTarget = rtsCamera.getTarget();
     soundManager.setListenerPosition(camTarget.x, camTarget.z, rtsCamera.getDistance());
-    atmosphere.update(dt, elapsed);
+    atmosphere.update(dt, elapsed, camera.position, camTarget, rtsCamera.getDistance());
 
     const cur = atmosphere.current;
     renderer.toneMappingExposure = cur.exposure;
-    scene.environmentIntensity = 0.10 * (1 - cur.nightFactor * 0.55);
+    scene.environmentIntensity = 0.24 * (1 - cur.nightFactor * 0.45);
     bloomPass.strength.value = bloomEnabled ? cur.bloomStrength : 0;
 
     if (activeRuntime) {
