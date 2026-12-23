@@ -128,7 +128,7 @@ export async function createEditorScene(
   pmrem.dispose();
 
   const camera = new THREE.PerspectiveCamera(44, window.innerWidth / window.innerHeight, 0.5, 1250);
-  const rtsCamera = createRTSCamera(camera, canvas);
+  const rtsCamera = createRTSCamera(camera, canvas, () => false); // Left-drag is for the tools
   const uniforms = createSharedWorldUniforms();
   uniforms.uFogOfWarEnabled.value = 0;
   const atmosphere = buildAtmosphere(scene, uniforms, renderer);

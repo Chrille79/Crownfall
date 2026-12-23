@@ -179,7 +179,7 @@ async function bootstrap() {
       const c = UNIT_COSTS[ut];
       const trainers = (activeRuntime?.training.getQueues() ?? []).filter((q) => q.unitType === ut);
       const queue = pickQueue(ut);
-      btn.classList.toggle('hidden', selectedBuilding !== null && selectedBuilding.trains !== ut);
+      btn.classList.toggle('hidden', !!selectedBuilding?.trains && selectedBuilding.trains !== ut);
       btn.disabled = !queue || resources.gold < c.gold || resources.wood < c.wood;
       if (trainers.length === 0) btn.title = `Kräver ${TRAINED_IN[ut]}`;
       else if (!queue) btn.title = 'Kön är full';
@@ -223,7 +223,7 @@ async function bootstrap() {
   const pickQueue = (ut: UnitType): TrainingQueue | null =>
     (activeRuntime?.training.getQueues() ?? [])
       .filter((q) => q.unitType === ut && q.count < MAX_TRAINING_QUEUE)
-      .filter((q) => !selectedBuilding || q.building === selectedBuilding)
+      .filter((q) => !selectedBuilding?.trains || q.building === selectedBuilding)
       .reduce<TrainingQueue | null>((a, b) => (!a || b.count - b.progress < a.count - a.progress ? b : a), null);
 
   let progressFills: { queue: TrainingQueue; fill: HTMLElement }[] = [];
