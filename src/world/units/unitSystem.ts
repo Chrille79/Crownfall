@@ -9,7 +9,7 @@ import { createUnitEffects } from './effects';
 import { createUnitGathering } from './gathering';
 import { createUnitMovement } from './movement';
 import { createUnitSelection } from './selection';
-import type { HpBarDescriptor, UnitSystem, UnitTeam, UnitType } from './types';
+import type { FowQuery, HpBarDescriptor, UnitSystem, UnitTeam, UnitType } from './types';
 import { createUnitFactory } from './unitFactory';
 import { BASE_UNIT_SCALE, createUnitWorld, type UnitSystemDeps } from './world';
 
@@ -191,60 +191,78 @@ export async function buildUnitSystem(deps: UnitSystemDeps): Promise<UnitSystem>
     orderGather: gathering.orderGather,
     isStandingIdle: movement.isStandingIdle,
     resetStart,
-    update(dt, elapsed, fowQuery) {
-      const showHalo =
-        sharedUniforms.uFogOfWarEnabled.value > 0.5 && sharedUniforms.uFogOfWarHexMode.value < 0.5;
+    update: (() => {
+      const frustum = new THREE.Frustum();
+      const projScreenMatrix = new THREE.Matrix4();
+      const cullSphere = new THREE.Sphere(new THREE.Vector3(), 9.0);
 
-      combat.updateTowers();
+      return (dt: number, elapsed: number, fowQuery?: FowQuery, camera?: THREE.Camera) => {
+        const showHalo =
+          sharedUniforms.uFogOfWarEnabled.value > 0.5 && sharedUniforms.uFogOfWarHexMode.value < 0.5;
 
-      for (let i = units.length - 1; i >= 0; i--) {
-        if (!units[i].alive && units[i].deathTimer <= 0) {
-          removeUnit(units[i]);
-          units.splice(i, 1);
+        if (camera) {
+          camera.updateMatrixWorld();
+          projScreenMatrix.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+          frustum.setFromProjectionMatrix(projScreenMatrix);
         }
-      }
-      for (let i = 0; i < units.length; i++) {
-        const u = units[i];
-        u.mixer.update(dt);
 
-        if (!u.alive) {
-          u.deathTimer -= dt;
-          if (u.deathTimer <= 0) {
-            u.root.visible = false;
-          } else if (u.deathTimer < 0.8) {
-            u.root.position.y -= dt * 1.4;
+        combat.updateTowers();
+
+        for (let i = units.length - 1; i >= 0; i--) {
+          if (!units[i].alive && units[i].deathTimer <= 0) {
+            removeUnit(units[i]);
+            units.splice(i, 1);
           }
-          continue;
+        }
+        for (let i = 0; i < units.length; i++) {
+          const u = units[i];
+          u.mixer.update(dt);
+
+          if (!u.alive) {
+            u.deathTimer -= dt;
+            if (u.deathTimer <= 0) {
+              u.root.visible = false;
+            } else if (u.deathTimer < 0.8) {
+              u.root.position.y -= dt * 1.4;
+            }
+            continue;
+          }
+
+          updateUnit(u, dt);
         }
 
-        // Strict Fog of War visibility for enemy Red units!
-        if (u.team === 'red') {
-          const vis = fowQuery ? fowQuery(u.pos.x, u.pos.z).visible : 1.0;
-          u.root.visible = vis > 0.35;
+        resolveCollisions();
+
+        // Sync final resolved positions, heights, frustum/FoW visibility & rings to 3D scene
+        for (let i = 0; i < units.length; i++) {
+          const u = units[i];
+          if (!u.alive) continue;
+          const groundY = Math.max(WATER_Y + 0.08, map.getTerrainHeight(u.pos.x, u.pos.z));
+          u.pos.y += (groundY - u.pos.y) * Math.min(1, dt * 14);
+          u.root.position.copy(u.pos);
+          u.root.rotation.y = u.yaw;
+
+          // Cull off-screen units (saves 7-9 skinned-mesh draw calls + shadow passes per off-screen unit!)
+          let visible = true;
+          if (u.team === 'red' && fowQuery && fowQuery(u.pos.x, u.pos.z).visible <= 0.35) {
+            visible = false;
+          } else if (camera) {
+            cullSphere.center.copy(u.pos);
+            visible = frustum.intersectsSphere(cullSphere);
+          }
+          u.root.visible = visible;
+
+          if (visible) {
+            u.selectionRing.scale.setScalar(
+              world.scaleMultiplier * (1.0 + Math.sin(elapsed * 4.5 + i) * 0.045)
+            );
+            u.visionRing.visible = u.team === 'blue' && showHalo;
+          }
         }
 
-        updateUnit(u, dt);
-      }
-
-      resolveCollisions();
-
-      // Sync final resolved positions, heights & visual rings to 3D scene
-      for (let i = 0; i < units.length; i++) {
-        const u = units[i];
-        if (!u.alive) continue;
-        const groundY = Math.max(WATER_Y + 0.08, map.getTerrainHeight(u.pos.x, u.pos.z));
-        u.pos.y += (groundY - u.pos.y) * Math.min(1, dt * 14);
-        u.root.position.copy(u.pos);
-        u.root.rotation.y = u.yaw;
-
-        u.selectionRing.scale.setScalar(
-          world.scaleMultiplier * (1.0 + Math.sin(elapsed * 4.5 + i) * 0.045)
-        );
-        u.visionRing.visible = u.team === 'blue' && showHalo;
-      }
-
-      combat.updateArrows(dt);
-      effects.update(dt);
-    },
+        combat.updateArrows(dt);
+        effects.update(dt);
+      };
+    })(),
   };
 }

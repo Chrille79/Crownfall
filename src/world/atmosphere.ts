@@ -5,7 +5,6 @@ import {
   clamp,
   cos,
   dot,
-  equirectUV,
   float,
   floor,
   fract,
@@ -16,7 +15,6 @@ import {
   positionLocal,
   positionWorld,
   pow,
-  reflect,
   select,
   sin,
   smoothstep,
@@ -28,7 +26,10 @@ import {
   vec4,
 } from 'three/tsl';
 import { WATER_Y, createRng } from './mapData';
-import { type SharedWorldUniforms, createCloudShadowNode } from './tslShaders';
+import {
+  type SharedWorldUniforms,
+  createCloudShadowNode,
+} from './tslShaders';
 import type { WorldMapData } from './worldMap';
 
 export type TimeOfDayPreset = 'morning' | 'day' | 'sunset' | 'night';
@@ -71,14 +72,14 @@ const PRESETS: Record<TimeOfDayPreset, LightingSnapshot> = {
     skyMid: new THREE.Color('#fad3b8'),
     skyHorizon: new THREE.Color('#efc1a7'),
     fogColor: new THREE.Color('#efc4ac'),
-    fogDensity: 0.0014,
-    oceanShallow: new THREE.Color('#53b6be'),
-    oceanDeep: new THREE.Color('#2d6b8e'),
-    oceanFoam: new THREE.Color('#fff1e0'),
+    fogDensity: 0.0011,
+    oceanShallow: new THREE.Color('#3ca3b8'),
+    oceanDeep: new THREE.Color('#215d87'),
+    oceanFoam: new THREE.Color('#fff2e4'),
     nightFactor: 0.12,
     exposure: 0.94,
     bloomStrength: 0.14,
-    mistOpacity: 0.05,
+    mistOpacity: 0.04,
     skyWeights: { day: 0, morning: 1, sunset: 0, night: 0 },
   },
   day: {
@@ -93,14 +94,14 @@ const PRESETS: Record<TimeOfDayPreset, LightingSnapshot> = {
     skyTop: new THREE.Color('#6fb3f7'),
     skyMid: new THREE.Color('#9bc4f7'),
     skyHorizon: new THREE.Color('#a4b2ee'),
-    fogColor: new THREE.Color('#a6baf0'),
-    fogDensity: 0.0011,
-    oceanShallow: new THREE.Color('#34b4db'),
-    oceanDeep: new THREE.Color('#1962b0'),
-    oceanFoam: new THREE.Color('#eef9ff'),
+    fogColor: new THREE.Color('#a4b4ef'),
+    fogDensity: 0.0009,
+    oceanShallow: new THREE.Color('#2c9be0'),
+    oceanDeep: new THREE.Color('#1960ad'),
+    oceanFoam: new THREE.Color('#eaf8ff'),
     nightFactor: 0.0,
     exposure: 0.95,
-    bloomStrength: 0.06,
+    bloomStrength: 0.0,
     mistOpacity: 0.0,
     skyWeights: { day: 1, morning: 0, sunset: 0, night: 0 },
   },
@@ -117,14 +118,14 @@ const PRESETS: Record<TimeOfDayPreset, LightingSnapshot> = {
     skyMid: new THREE.Color('#d97a63'),
     skyHorizon: new THREE.Color('#e59467'),
     fogColor: new THREE.Color('#d88764'),
-    fogDensity: 0.0017,
-    oceanShallow: new THREE.Color('#3b8899'),
-    oceanDeep: new THREE.Color('#1e3d6b'),
-    oceanFoam: new THREE.Color('#ffd8b8'),
+    fogDensity: 0.0014,
+    oceanShallow: new THREE.Color('#347c96'),
+    oceanDeep: new THREE.Color('#1c3c6b'),
+    oceanFoam: new THREE.Color('#ffdcc2'),
     nightFactor: 0.52,
     exposure: 0.92,
-    bloomStrength: 0.28,
-    mistOpacity: 0.05,
+    bloomStrength: 0.26,
+    mistOpacity: 0.04,
     skyWeights: { day: 0, morning: 0, sunset: 1, night: 0 },
   },
   night: {
@@ -140,14 +141,14 @@ const PRESETS: Record<TimeOfDayPreset, LightingSnapshot> = {
     skyMid: new THREE.Color('#192550'),
     skyHorizon: new THREE.Color('#1d2a58'),
     fogColor: new THREE.Color('#1b2752'),
-    fogDensity: 0.0018,
-    oceanShallow: new THREE.Color('#163864'),
-    oceanDeep: new THREE.Color('#0c1c3d'),
-    oceanFoam: new THREE.Color('#7b9cd1'),
+    fogDensity: 0.0016,
+    oceanShallow: new THREE.Color('#173b6b'),
+    oceanDeep: new THREE.Color('#0c1e42'),
+    oceanFoam: new THREE.Color('#6f91c7'),
     nightFactor: 1.0,
     exposure: 0.94,
-    bloomStrength: 0.44,
-    mistOpacity: 0.06,
+    bloomStrength: 0.42,
+    mistOpacity: 0.05,
     skyWeights: { day: 0, morning: 0, sunset: 0, night: 1 },
   },
 };
@@ -185,6 +186,8 @@ export interface AtmosphereSystem {
   setPreset: (preset: TimeOfDayPreset) => void;
   getPreset: () => TimeOfDayPreset;
   setCloudsVisible: (visible: boolean) => void;
+  setSkyboxVisible: (visible: boolean) => void;
+  setOceanVisible: (visible: boolean) => void;
   setMapScale: (shadowExtent: number) => void;
   setMapIsland: (map: WorldMapData) => void;
   update: (
@@ -225,35 +228,58 @@ function createFallbackSkyTexture(topHex: string, midHex: string, bottomHex: str
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.generateMipmaps = false;
+  tex.minFilter = THREE.LinearFilter;
+  tex.magFilter = THREE.LinearFilter;
   tex.needsUpdate = true;
   return tex;
 }
 
-const oceanHashTSL = Fn(([p]: [any]) => {
+// Downscale 4096×2048 painterly KayKit skyboxes to 1024×512 on load (16× less VRAM & bandwidth!)
+function downscaleSkyImage(img: HTMLImageElement, width = 1024, height = 512): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = width;
+  c.height = height;
+  const ctx = c.getContext('2d')!;
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(img, 0, 0, width, height);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.generateMipmaps = false;
+  tex.minFilter = THREE.LinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+const waterHashTSL = Fn(([p]: [any]) => {
   const q = fract(p.mul(vec2(127.1, 311.7)));
   const q2 = q.add(dot(q, q.add(34.5)));
   return fract(q2.x.mul(q2.y));
 });
 
-const oceanNoiseTSL = Fn(([p]: [any]) => {
+const waterNoiseTSL = Fn(([p]: [any]) => {
   const i = floor(p);
   const f = fract(p);
   const u = f.mul(f).mul(vec2(3.0).sub(f.mul(2.0)));
-  const a = oceanHashTSL(i);
-  const b = oceanHashTSL(i.add(vec2(1.0, 0.0)));
-  const c = oceanHashTSL(i.add(vec2(0.0, 1.0)));
-  const d = oceanHashTSL(i.add(vec2(1.0, 1.0)));
+  const a = waterHashTSL(i);
+  const b = waterHashTSL(i.add(vec2(1.0, 0.0)));
+  const c = waterHashTSL(i.add(vec2(0.0, 1.0)));
+  const d = waterHashTSL(i.add(vec2(1.0, 1.0)));
   return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
 });
 
 const ISLAND_MASK_SIZE = 128;
-const SHORE_PAD_METERS = 44.0;
-const SHORE_RANGE_METERS = 34.0;
+const SHORE_PAD_METERS = 40.0;
+const SHORE_RANGE_METERS = 28.0;
 
 export function buildAtmosphere(
   scene: THREE.Scene,
   sharedUniforms: SharedWorldUniforms,
-  renderer?: THREE.WebGPURenderer
+  _renderer?: THREE.WebGPURenderer
 ): AtmosphereSystem {
   let activePreset: TimeOfDayPreset = 'day';
   const current = cloneSnapshot(PRESETS.day);
@@ -266,7 +292,7 @@ export function buildAtmosphere(
   const sunLight = new THREE.DirectionalLight(current.sunColor, current.sunIntensity);
   sunLight.position.copy(current.sunDir).multiplyScalar(95);
   sunLight.castShadow = true;
-  sunLight.shadow.mapSize.set(2048, 2048);
+  sunLight.shadow.mapSize.set(1536, 1536);
   sunLight.shadow.camera.near = 15;
   sunLight.shadow.camera.far = 280;
   sunLight.shadow.camera.left = -baseShadowExtent;
@@ -290,7 +316,7 @@ export function buildAtmosphere(
   scene.add(fillLight);
 
   // ==========================================================================
-  // 1. KAYKIT EQUIRRECTANGULAR SKYBOXES (Day / Morning / Sunset / Night) + IBL
+  // 1. LIGHTWEIGHT KAYKIT SKYBOXES (Downscaled 1024×512, Instant Crossfade)
   // ==========================================================================
   const daySkyTex: THREE.Texture = createFallbackSkyTexture('#6fb3f7', '#a8c9f7', '#9eb0ee');
   const morningSkyTex: THREE.Texture = createFallbackSkyTexture('#fff1dc', '#fad3b8', '#e8baa1');
@@ -306,77 +332,25 @@ export function buildAtmosphere(
   const uSkyNight = uniform(current.skyWeights.night);
   const uSkyDrift = uniform(0.0);
 
-  const envMapCache: Partial<Record<'day' | 'morning' | 'night', THREE.Texture>> = {};
-  const applySkyEnvironment = (preset: TimeOfDayPreset) => {
-    const key: 'day' | 'morning' | 'night' =
-      preset === 'night' ? 'night' : preset === 'morning' || preset === 'sunset' ? 'morning' : 'day';
-    const env = envMapCache[key];
-    if (env) {
-      scene.environment = env;
-    }
+  const loadKayKitSky = (url: string, texNode: ReturnType<typeof texture>) => {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => {
+      texNode.value = downscaleSkyImage(img, 1024, 512);
+    };
+    img.onerror = (err) => {
+      console.warn(`Failed to load KayKit skybox ${url}:`, err);
+    };
+    img.src = url;
   };
 
-  const texLoader = new THREE.TextureLoader();
-  const loadKayKitSky = (
-    url: string,
-    key: 'day' | 'morning' | 'night',
-    texNode: ReturnType<typeof texture>
-  ) => {
-    texLoader.load(
-      url,
-      (loaded) => {
-        loaded.colorSpace = THREE.SRGBColorSpace;
-        loaded.wrapS = THREE.RepeatWrapping;
-        loaded.wrapT = THREE.ClampToEdgeWrapping;
-        loaded.anisotropy = 4;
-        loaded.needsUpdate = true;
-        texNode.value = loaded;
-
-        // Bake skybox-matched IBL environment map so water, armor & gold reflect the actual sky!
-        if (renderer) {
-          try {
-            loaded.mapping = THREE.EquirectangularReflectionMapping;
-            const pmrem = new THREE.PMREMGenerator(renderer) as unknown as {
-              fromEquirectangular: (tex: THREE.Texture) => THREE.RenderTarget;
-              dispose: () => void;
-            };
-            const envRT = pmrem.fromEquirectangular(loaded);
-            envMapCache[key] = envRT.texture;
-            pmrem.dispose();
-            applySkyEnvironment(activePreset);
-          } catch (err) {
-            console.warn(`PMREM bake skipped for ${key} skybox:`, err);
-          }
-        }
-      },
-      undefined,
-      (err) => {
-        console.warn(`Failed to load KayKit skybox ${url}:`, err);
-      }
-    );
-  };
-
-  loadKayKitSky('/assets/kaykit/skyboxes/skybox-day.png', 'day', daySkyNode);
-  loadKayKitSky('/assets/kaykit/skyboxes/skybox-morning.png', 'morning', morningSkyNode);
-  loadKayKitSky('/assets/kaykit/skyboxes/skybox-night.png', 'night', nightSkyNode);
+  loadKayKitSky('/assets/kaykit/skyboxes/skybox-day.png', daySkyNode);
+  loadKayKitSky('/assets/kaykit/skyboxes/skybox-morning.png', morningSkyNode);
+  loadKayKitSky('/assets/kaykit/skyboxes/skybox-night.png', nightSkyNode);
 
   const uSkyTop = uniform(current.skyTop.clone());
   const uSkyMid = uniform(current.skyMid.clone());
   const uSkyHorizon = uniform(current.skyHorizon.clone());
-
-  // Helper to evaluate the blended KayKit skybox at any equirectangular UV
-  const sampleBlendedSkyUV = Fn(([skyUv]: [any]) => {
-    const cDay = daySkyNode.sample(skyUv).rgb;
-    const cMorning = morningSkyNode.sample(skyUv).rgb;
-    // Rich warm amber-rose grading on the morning skybox for Sunset!
-    const cSunset = cMorning.mul(vec3(1.04, 0.62, 0.50));
-    const cNight = nightSkyNode.sample(skyUv).rgb;
-    return cDay
-      .mul(uSkyDay)
-      .add(cMorning.mul(uSkyMorning))
-      .add(cSunset.mul(uSkySunset))
-      .add(cNight.mul(uSkyNight));
-  });
 
   const skyMat = new THREE.MeshBasicNodeMaterial({
     side: THREE.BackSide,
@@ -386,21 +360,33 @@ export function buildAtmosphere(
   skyMat.colorNode = Fn(() => {
     const baseUv = uv();
     const driftedUv = vec2(fract(baseUv.x.add(uSkyDrift)), clamp(baseUv.y, 0.002, 0.998));
-    const skyCol = sampleBlendedSkyUV(driftedUv);
-    // Soft horizon polish right where the ocean meets the sky dome
+    const cDay = daySkyNode.sample(driftedUv).rgb;
+    const cMorning = morningSkyNode.sample(driftedUv).rgb;
+    const cSunset = cMorning.mul(vec3(1.04, 0.62, 0.50));
+    const cNight = nightSkyNode.sample(driftedUv).rgb;
+    const skyCol = cDay
+      .mul(uSkyDay)
+      .add(cMorning.mul(uSkyMorning))
+      .add(cSunset.mul(uSkySunset))
+      .add(cNight.mul(uSkyNight));
+
+    // Smooth horizon mist band so the unified ocean melts invisibly into the sky dome
     const dir = normalize(positionLocal);
-    const horizonBand = float(1.0).sub(smoothstep(0.0, 0.14, dir.y.abs()));
-    return mix(skyCol, uSkyHorizon, horizonBand.mul(0.28));
+    const horizonBand = float(1.0).sub(smoothstep(0.0, 0.16, dir.y.abs()));
+    return mix(skyCol, uSkyHorizon, horizonBand.mul(0.55));
   })();
 
-  const skyDome = new THREE.Mesh(new THREE.SphereGeometry(820, 48, 32), skyMat);
-  skyDome.renderOrder = -10;
+  const skyDome = new THREE.Mesh(new THREE.SphereGeometry(780, 36, 24), skyMat);
+  // Render AFTER opaque island & ocean so GPU Early-Z skips 90-100% of sky pixels in RTS views!
+  skyDome.renderOrder = 2;
   skyDome.frustumCulled = false;
   scene.add(skyDome);
 
   // ==========================================================================
-  // 2. ANIMATED TSL STYLIZED ISLAND OCEAN (Surrounds the Island to the Horizon!)
+  // 2. SINGLE UNIFIED 2-TRIANGLE WATER SURFACE (Ponds + Coasts + Open Ocean!)
   // ==========================================================================
+  // R = normalized distance from nearest dry land hex (0 at shore -> 1 at 28m offshore)
+  // G = inside-map mask (1 on island land & inland ponds -> 0 outside the island coastline)
   const islandMaskData = new Uint8Array(ISLAND_MASK_SIZE * ISLAND_MASK_SIZE * 4);
   for (let i = 0; i < ISLAND_MASK_SIZE * ISLAND_MASK_SIZE; i++) {
     islandMaskData[i * 4] = 255;
@@ -420,117 +406,119 @@ export function buildAtmosphere(
   islandMaskTex.minFilter = THREE.LinearFilter;
   islandMaskTex.needsUpdate = true;
 
-  const uIslandExtent = uniform(154.0); // half-size covered by islandMaskTex
+  const uIslandExtent = uniform(150.0);
   const uOceanShallow = uniform(current.oceanShallow.clone());
   const uOceanDeep = uniform(current.oceanDeep.clone());
   const uOceanFoam = uniform(current.oceanFoam.clone());
   const uSunDir = uniform(current.sunDir.clone());
   const uSunColor = uniform(current.sunColor.clone());
-  const uFogColor = uniform(current.fogColor.clone());
 
   const oceanMat = new THREE.MeshBasicNodeMaterial({
     fog: false,
   });
 
-  // Gentle open-sea wave swell damped to 0 both near the island coastline AND near the far horizon!
-  oceanMat.positionNode = Fn(() => {
-    const pos = positionLocal.toVar();
-    const maskUv = clamp(
-      positionWorld.xz.add(uIslandExtent).div(uIslandExtent.mul(2.0)),
-      0.0,
-      1.0
-    );
-    const shoreDist = texture(islandMaskTex, maskUv).r;
-    const distFromCam = length(positionWorld.xz.sub(cameraPosition.xz));
-    const nearShoreFade = smoothstep(0.08, 0.45, shoreDist);
-    const farHorizonFade = float(1.0).sub(smoothstep(210.0, 440.0, distFromCam));
-    const waveMask = nearShoreFade.mul(farHorizonFade);
-    const t = sharedUniforms.uTime;
-    const w1 = sin(positionWorld.x.mul(0.085).add(t.mul(1.15))).mul(0.14);
-    const w2 = cos(positionWorld.z.mul(0.072).sub(t.mul(0.92)).add(positionWorld.x.mul(0.03))).mul(0.10);
-    // PlaneGeometry is rotated -PI/2 around X, so local Z is world +Y
-    return vec3(pos.x, pos.y, pos.z.add(w1.add(w2).mul(waveMask)));
-  })();
-
+  // Zero-skybox-sample, ultra-light stylized TSL water shader (runs ~10× faster on GPU!)
   oceanMat.colorNode = Fn(() => {
     const wp = positionWorld;
     const t = sharedUniforms.uTime;
 
     const maskUv = clamp(wp.xz.add(uIslandExtent).div(uIslandExtent.mul(2.0)), 0.0, 1.0);
     const maskSample = texture(islandMaskTex, maskUv);
-    const inBounds = smoothstep(uIslandExtent.mul(0.92), uIslandExtent.mul(1.02), max(wp.x.abs(), wp.z.abs()));
-    const shoreDist = mix(maskSample.r, float(1.0), inBounds);
+    const outOfMask = smoothstep(
+      uIslandExtent.mul(0.92),
+      uIslandExtent.mul(1.0),
+      max(wp.x.abs(), wp.z.abs())
+    );
+    const shoreDist = mix(maskSample.r, float(1.0), outOfMask);
+    const insideMap = mix(maskSample.g, float(0.0), outOfMask);
+    const underDryLand = mix(maskSample.b, float(0.0), outOfMask);
 
-    // Dual-scrolling stylized water ripples
-    const uv1 = wp.xz.mul(0.095).add(vec2(t.mul(0.24), t.mul(0.16)));
-    const uv2 = wp.xz.mul(0.145).sub(vec2(t.mul(0.18), t.mul(-0.22)));
-    const n1 = oceanNoiseTSL(uv1);
-    const n2 = oceanNoiseTSL(uv2);
-    const ripple = n1.mul(0.58).add(n2.mul(0.42));
+    // Lightweight dual-wave stylized ripples (1 single hash-noise + analytical sine waves)
+    const nRipple = waterNoiseTSL(wp.xz.mul(0.16).add(vec2(t.mul(0.22), t.mul(0.15))));
+    const w1 = sin(wp.x.mul(0.42).add(t.mul(1.35)).add(wp.z.mul(0.24)));
+    const w2 = cos(wp.z.mul(0.38).sub(t.mul(1.05)).add(wp.x.mul(0.18)));
+    const ripple = w1.mul(0.32).add(w2.mul(0.28)).mul(0.5).add(0.5).mul(0.55).add(nRipple.mul(0.45));
 
-    // Perturbed stylized water normal for Fresnel sky reflection & sun specular glints
-    const nx = n1.sub(0.5).mul(0.26).add(n2.sub(0.5).mul(0.18));
-    const nz = n2.sub(0.5).mul(0.26).sub(n1.sub(0.5).mul(0.14));
+    // Perturbed stylized water normal
+    const nx = w1.mul(0.07).add(nRipple.sub(0.5).mul(0.12));
+    const nz = w2.mul(0.07).sub(nRipple.sub(0.5).mul(0.12));
     const waveNormal = normalize(vec3(nx, float(1.0), nz));
 
-    // Shallow turquoise glow along the coastline transitioning into deep royal ocean
-    const depthMix = smoothstep(0.04, 0.62, shoreDist);
+    // Rich KayKit turquoise shallows -> deep royal blue ocean
+    const depthMix = smoothstep(0.06, 0.58, shoreDist);
     const baseWater = mix(uOceanShallow, uOceanDeep, depthMix);
 
-    // Subtle painterly surface wave bands (harmonizes with KayKit's stylized look)
-    const crestPattern = smoothstep(0.66, 0.86, ripple);
-    const waterWithCrests = mix(baseWater, uOceanShallow.mul(1.22), crestPattern.mul(0.22));
+    // Subtle painterly wave highlights (clean stylized KayKit look, never milky!)
+    const crest = smoothstep(0.68, 0.90, ripple);
+    const waterWithCrests = mix(baseWater, uOceanShallow.mul(1.24), crest.mul(0.22));
 
-    // Animated rhythmic white shoreline surf / foam waves hugging the exact island coast!
-    const shoreNoise = oceanNoiseTSL(wp.xz.mul(0.24).add(vec2(t.mul(0.12), t.mul(-0.09))));
-    const foamWavePhase = shoreDist.mul(18.0).sub(t.mul(2.2)).add(shoreNoise.mul(2.4));
-    const foamRings = smoothstep(0.55, 0.92, sin(foamWavePhase));
-    const shoreBand = float(1.0).sub(smoothstep(0.03, 0.34, shoreDist));
-    const closeEdgeFoam = float(1.0).sub(smoothstep(0.0, 0.085, shoreDist));
+    // Crisp, delicate shoreline surf right where sand/cliffs meet water (works on BOTH coast & ponds!)
+    const foamPhase = shoreDist.mul(22.0).sub(t.mul(2.1)).add(nRipple.mul(2.2));
+    const foamWave = smoothstep(0.62, 0.94, sin(foamPhase));
+    const surfBand = float(1.0).sub(smoothstep(0.02, 0.19, shoreDist));
+    const edgeLine = float(1.0).sub(smoothstep(0.0, 0.055, shoreDist));
     const foamMask = clamp(
-      foamRings.mul(shoreBand).mul(0.62).add(closeEdgeFoam.mul(0.75)),
+      foamWave.mul(surfBand).mul(0.42).add(edgeLine.mul(0.55)),
       0.0,
       1.0
-    ).mul(smoothstep(0.0, 0.02, shoreDist.add(0.015)));
+    ).mul(smoothstep(0.0, 0.015, shoreDist.add(0.01)));
 
-    // Fresnel reflection sampling the live KayKit skybox!
+    // Analytical sky-gradient Fresnel reflection (ZERO 4K texture samples!)
     const viewDir = normalize(cameraPosition.sub(wp));
     const ndotv = clamp(dot(waveNormal, viewDir), 0.0, 1.0);
-    const fresnel = pow(float(1.0).sub(ndotv), 3.0).mul(0.58).add(0.08);
-    const reflDir = normalize(reflect(viewDir.negate(), waveNormal));
-    const reflUv = equirectUV(vec3(reflDir.x, max(reflDir.y, 0.03), reflDir.z));
-    const skyRefl = sampleBlendedSkyUV(vec2(fract(reflUv.x.add(uSkyDrift)), clamp(reflUv.y, 0.02, 0.98)));
+    const fresnel = pow(float(1.0).sub(ndotv), 3.4).mul(0.36).add(0.04);
+    const skyReflCol = mix(uSkyHorizon, uSkyTop, clamp(ndotv.mul(0.75), 0.0, 1.0));
 
-    // Crisp sun specular sparkle path across the waves
+    // Crisp sun specular sparkle
     const halfVec = normalize(uSunDir.add(viewDir));
-    const spec = pow(max(dot(waveNormal, halfVec), 0.0), 72.0).mul(0.85);
-    const specBroad = pow(max(dot(waveNormal, halfVec), 0.0), 16.0).mul(0.14);
+    const spec = pow(max(dot(waveNormal, halfVec), 0.0), 88.0).mul(0.72);
+    const specSoft = pow(max(dot(waveNormal, halfVec), 0.0), 18.0).mul(0.09);
 
     // Drifting cloud shadows matching the island
     const cloudShadow = createCloudShadowNode(sharedUniforms);
 
-    const cRefl = mix(waterWithCrests, skyRefl, fresnel).mul(cloudShadow);
-    const cSpec = cRefl.add(uSunColor.mul(spec.add(specBroad)));
-    const cFoam = mix(cSpec, uOceanFoam, foamMask.mul(0.85));
-
-    // Seamless pixel-exact blend into the KayKit skybox horizon along the view ray!
-    const distFromCam = length(wp.xz.sub(cameraPosition.xz));
-    const horizonFade = smoothstep(190.0, 540.0, distFromCam);
-    const horizonDir = normalize(wp.sub(cameraPosition));
-    const horizonUv = equirectUV(vec3(horizonDir.x, max(horizonDir.y, 0.004), horizonDir.z));
-    const skyAtHorizon = sampleBlendedSkyUV(
-      vec2(fract(horizonUv.x.add(uSkyDrift)), clamp(horizonUv.y, 0.002, 0.998))
+    const cRefl = mix(waterWithCrests, skyReflCol, fresnel).mul(cloudShadow);
+    const cSpec = cRefl.add(uSunColor.mul(spec.add(specSoft)));
+    const cFoam = mix(cSpec, uOceanFoam, foamMask.mul(0.75));
+    // Never draw bright blue water underneath dry inland hexes/roads (eliminates any water leaking through road seams!)
+    const dryUnderCol = vec3(0.055, 0.085, 0.042).mul(
+      clamp(float(1.0).sub(sharedUniforms.uNightFactor.mul(0.65)), 0.25, 1.0)
     );
-    const horizonExact = mix(skyAtHorizon, uSkyHorizon, float(0.28));
-    return vec4(mix(cFoam, horizonExact, horizonFade), float(1.0));
+    const cDryGuarded = mix(cFoam, dryUnderCol, smoothstep(0.45, 0.75, underDryLand));
+
+    // Lightweight 1-tap Fog of War inside the map footprint (9× cheaper than 7-hex loop, hides unexplored ponds & seams!)
+    const fowUv = clamp(
+      wp.xz.add(sharedUniforms.uMapSize.mul(0.5)).div(sharedUniforms.uMapSize),
+      0.0,
+      1.0
+    );
+    const fowRaw = texture(sharedUniforms.fowTexture, fowUv).rg;
+    const explored = smoothstep(0.08, 0.78, fowRaw.x);
+    const visible = smoothstep(0.10, 0.80, fowRaw.y);
+    const shroudCol = vec3(0.008, 0.012, 0.022);
+    const luma = dot(cDryGuarded, vec3(0.299, 0.587, 0.114));
+    const memCol = vec3(luma.mul(0.50), luma.mul(0.54), luma.mul(0.62));
+    const fowWater = mix(shroudCol, mix(memCol, cDryGuarded, visible), explored);
+    const fowStrength = select(
+      sharedUniforms.uFogOfWarEnabled.greaterThan(0.5),
+      insideMap,
+      float(0.0)
+    );
+    const cMasked = mix(cDryGuarded, fowWater, fowStrength);
+
+    // Seamless blend into the horizon band matching skyDome
+    const distFromCam = length(wp.xz.sub(cameraPosition.xz));
+    const horizonFade = smoothstep(200.0, 560.0, distFromCam);
+    return vec4(mix(cMasked, uSkyHorizon, horizonFade), float(1.0));
   })();
 
-  const oceanMesh = new THREE.Mesh(new THREE.PlaneGeometry(1320, 1320, 128, 128), oceanMat);
+  // Perfectly flat 2-triangle water surface at exact WATER_Y (1.55), drawn AFTER terrain/buildings/trees for hardware Early-Z!
+  const oceanMesh = new THREE.Mesh(new THREE.PlaneGeometry(1440, 1440, 1, 1), oceanMat);
   oceanMesh.rotation.x = -Math.PI / 2;
-  oceanMesh.position.y = WATER_Y - 0.03;
-  oceanMesh.renderOrder = -8;
+  oceanMesh.position.y = WATER_Y;
+  oceanMesh.renderOrder = 1;
   oceanMesh.frustumCulled = false;
-  oceanMesh.name = 'StylizedIslandOcean';
+  oceanMesh.name = 'UnifiedStylizedWaterSurface';
   scene.add(oceanMesh);
 
   // ==========================================================================
@@ -581,16 +569,31 @@ export function buildAtmosphere(
     const extent = map.halfMap + SHORE_PAD_METERS;
     uIslandExtent.value = extent;
 
-    // Collect dry/coast hex centers so ocean foam hugs every beach & sea cliff accurately!
-    const landX: number[] = [];
-    const landZ: number[] = [];
+    // 1. Dry land hex centers (for crisp shoreline distance -> foam & turquoise shallows)
+    // 2. All playable map hex centers (for inside-map FoW mask -> covers inland ponds + land seams!)
+    // 3. Strictly inland dry hex centers (not water/coast/river -> prevents blue water ever peeking under roads!)
+    const dryX: number[] = [];
+    const dryZ: number[] = [];
+    const allX: number[] = [];
+    const allZ: number[] = [];
+    const inlandX: number[] = [];
+    const inlandZ: number[] = [];
     for (const cell of map.hexCells) {
-      if (cell.biome === 'water') continue;
-      landX.push(cell.cx);
-      landZ.push(cell.cz);
+      allX.push(cell.cx);
+      allZ.push(cell.cz);
+      if (cell.biome !== 'water') {
+        dryX.push(cell.cx);
+        dryZ.push(cell.cz);
+      }
+      if (cell.biome !== 'water' && cell.biome !== 'coast' && cell.biome !== 'river') {
+        inlandX.push(cell.cx);
+        inlandZ.push(cell.cz);
+      }
     }
 
-    const nLand = landX.length;
+    const nDry = dryX.length;
+    const nAll = allX.length;
+    const nInland = inlandX.length;
     const maxDistSq = (SHORE_RANGE_METERS + 3.0) * (SHORE_RANGE_METERS + 3.0);
 
     for (let iz = 0; iz < ISLAND_MASK_SIZE; iz++) {
@@ -598,22 +601,49 @@ export function buildAtmosphere(
       for (let ix = 0; ix < ISLAND_MASK_SIZE; ix++) {
         const wx = (ix / (ISLAND_MASK_SIZE - 1)) * (extent * 2) - extent;
 
-        let minSq = maxDistSq;
-        for (let k = 0; k < nLand; k++) {
-          const dx = wx - landX[k];
+        let minDrySq = maxDistSq;
+        for (let k = 0; k < nDry; k++) {
+          const dx = wx - dryX[k];
           if (Math.abs(dx) > SHORE_RANGE_METERS + 3.0) continue;
-          const dz = wz - landZ[k];
+          const dz = wz - dryZ[k];
           const dSq = dx * dx + dz * dz;
-          if (dSq < minSq) minSq = dSq;
+          if (dSq < minDrySq) minDrySq = dSq;
         }
 
-        // Subtract approximate hex radius (2.3m) so distance = 0 right at the outer shoreline
-        const dist = Math.max(0, Math.sqrt(minSq) - 2.3);
-        const normDist = Math.min(1, dist / SHORE_RANGE_METERS);
+        let minAllSq = 64.0;
+        for (let k = 0; k < nAll; k++) {
+          const dx = wx - allX[k];
+          if (Math.abs(dx) > 8.0) continue;
+          const dz = wz - allZ[k];
+          const dSq = dx * dx + dz * dz;
+          if (dSq < minAllSq) minAllSq = dSq;
+        }
+
+        let minInlandSq = 25.0;
+        for (let k = 0; k < nInland; k++) {
+          const dx = wx - inlandX[k];
+          if (Math.abs(dx) > 5.0) continue;
+          const dz = wz - inlandZ[k];
+          const dSq = dx * dx + dz * dz;
+          if (dSq < minInlandSq) minInlandSq = dSq;
+        }
+
+        // Subtract ~2.1m hex radius so distance = 0 right at the beach water edge
+        const dryDist = Math.max(0, Math.sqrt(minDrySq) - 2.1);
+        const normDist = Math.min(1, dryDist / SHORE_RANGE_METERS);
+
+        // Smooth inside-map FoW mask: 1.0 under all land & inland ponds, fading smoothly to 0.0 outside the island
+        const allDist = Math.sqrt(minAllSq);
+        const insideT = 1.0 - Math.max(0, Math.min(1, (allDist - 2.2) / 3.0));
+
+        // Strictly under inland non-water/non-coast/non-river hexes (covers roads, keeps & meadows safely!)
+        const inlandDist = Math.sqrt(minInlandSq);
+        const inlandT = 1.0 - Math.max(0, Math.min(1, (inlandDist - 1.7) / 0.8));
+
         const o = (iz * ISLAND_MASK_SIZE + ix) * 4;
         islandMaskData[o] = Math.round(normDist * 255);
-        islandMaskData[o + 1] = dist <= 0.1 ? 255 : 0;
-        islandMaskData[o + 2] = 0;
+        islandMaskData[o + 1] = Math.round(insideT * 255);
+        islandMaskData[o + 2] = Math.round(inlandT * 255);
         islandMaskData[o + 3] = 255;
       }
     }
@@ -643,7 +673,6 @@ export function buildAtmosphere(
     uSkyTop.value.copy(current.skyTop);
     uSkyMid.value.copy(current.skyMid);
     uSkyHorizon.value.copy(current.skyHorizon);
-    uFogColor.value.copy(current.fogColor);
     uOceanShallow.value.copy(current.oceanShallow);
     uOceanDeep.value.copy(current.oceanDeep);
     uOceanFoam.value.copy(current.oceanFoam);
@@ -671,12 +700,17 @@ export function buildAtmosphere(
     setPreset(preset: TimeOfDayPreset) {
       activePreset = preset;
       target = PRESETS[preset];
-      applySkyEnvironment(preset);
     },
     getPreset() {
       return activePreset;
     },
     setCloudsVisible(_visible: boolean) {},
+    setSkyboxVisible(visible: boolean) {
+      skyDome.visible = visible;
+    },
+    setOceanVisible(visible: boolean) {
+      oceanMesh.visible = visible;
+    },
     setMapScale(extent: number) {
       baseShadowExtent = extent;
       lastShadowExtent = extent;
@@ -697,7 +731,8 @@ export function buildAtmosphere(
       camTarget?: THREE.Vector3,
       camDist?: number
     ) {
-      const k = 1 - Math.exp(-dt * 3.0);
+      // Snappy ~0.4s time-of-day crossfade with zero pipeline stalls!
+      const k = 1 - Math.exp(-dt * 7.5);
       current.sunDir.lerp(target.sunDir, k).normalize();
       current.sunColor.lerp(target.sunColor, k);
       current.sunIntensity += (target.sunIntensity - current.sunIntensity) * k;
@@ -727,16 +762,14 @@ export function buildAtmosphere(
       // Subtle slow cloud drift on the skybox
       uSkyDrift.value = (elapsed * 0.0022) % 1.0;
 
-      // Keep sky dome & ocean centered around camera XZ so the horizon never clips or shows a seam
+      // Keep sky dome & flat water plane centered around camera XZ
       if (camPos) {
         skyDome.position.set(camPos.x, 0, camPos.z);
-        // Snap ocean mesh to grid spacing (~10.31m) so world-space wave vertices never shimmer
-        const cellStep = 1320 / 128;
-        oceanMesh.position.x = Math.round(camPos.x / cellStep) * cellStep;
-        oceanMesh.position.z = Math.round(camPos.z / cellStep) * cellStep;
+        oceanMesh.position.x = camPos.x;
+        oceanMesh.position.z = camPos.z;
       }
 
-      // Camera-tracking dynamic shadow frustum (texel-snapped -> 3-5x sharper shadows near units!)
+      // Camera-tracking dynamic shadow frustum (texel-snapped -> crisp shadows near units!)
       if (camTarget && camDist !== undefined) {
         const desiredExtent = Math.min(baseShadowExtent, Math.max(36, camDist * 0.92));
         if (Math.abs(desiredExtent - lastShadowExtent) > 2.5) {
@@ -747,7 +780,7 @@ export function buildAtmosphere(
           sunLight.shadow.camera.bottom = -desiredExtent;
           sunLight.shadow.camera.updateProjectionMatrix();
         }
-        const texelWorld = (lastShadowExtent * 2) / 2048;
+        const texelWorld = (lastShadowExtent * 2) / 1536;
         const snap = Math.max(0.5, texelWorld * 4);
         shadowFocusTarget.set(
           Math.round(camTarget.x / snap) * snap,

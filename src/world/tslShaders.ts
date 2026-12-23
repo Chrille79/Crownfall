@@ -1,7 +1,9 @@
 import * as THREE from 'three/webgpu';
 import {
   Fn,
+  If,
   abs,
+  atan2,
   clamp,
   cos,
   dot,
@@ -11,6 +13,7 @@ import {
   materialColor,
   max,
   mix,
+  mod,
   mrt,
   output,
   positionLocal,
@@ -67,7 +70,7 @@ export function createSharedWorldUniforms(): SharedWorldUniforms {
 }
 
 // ============================================================================
-// PROCEDURAL DRIFTING CLOUD SHADOWS (TSL)
+// PROCEDURAL DRIFTING CLOUD SHADOWS (TSL — Fast 2-Octave)
 // ============================================================================
 const tslHash2 = Fn(([p]: [any]) => {
   const q = fract(p.mul(vec2(123.34, 456.21)));
@@ -86,43 +89,29 @@ const tslNoise2 = Fn(([p]: [any]) => {
   return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
 });
 
-const tslFbm2 = Fn(([pIn]: [any]) => {
-  const n0 = tslNoise2(pIn).mul(0.5);
-  const p1 = vec2(
-    pIn.x.mul(0.8).add(pIn.y.mul(-0.6)),
-    pIn.x.mul(0.6).add(pIn.y.mul(0.8))
-  )
-    .mul(2.04)
-    .add(vec2(13.1, 7.7));
-  const n1 = tslNoise2(p1).mul(0.25);
-  const p2 = vec2(
-    p1.x.mul(0.8).add(p1.y.mul(-0.6)),
-    p1.x.mul(0.6).add(p1.y.mul(0.8))
-  )
-    .mul(2.04)
-    .add(vec2(13.1, 7.7));
-  const n2 = tslNoise2(p2).mul(0.125);
-  return n0.add(n1).add(n2);
-});
-
 export function createCloudShadowNode(shared: SharedWorldUniforms) {
   return Fn(() => {
     const worldXZ = positionWorld.xz;
     const t = shared.uTime;
-    const uvBase = worldXZ.mul(0.022).add(vec2(t.mul(0.018), t.mul(0.011)));
-    const n1 = tslFbm2(uvBase);
-    const n2 = tslFbm2(uvBase.mul(1.85).sub(vec2(t.mul(0.009), t.mul(-0.014))));
-    const cloud = smoothstep(0.48, 0.78, n1.mul(0.68).add(n2.mul(0.32)));
+    const uv1 = worldXZ.mul(0.022).add(vec2(t.mul(0.018), t.mul(0.011)));
+    const uv2 = worldXZ.mul(0.044).sub(vec2(t.mul(0.011), t.mul(-0.015))).add(vec2(13.1, 7.7));
+    const n = tslNoise2(uv1).mul(0.68).add(tslNoise2(uv2).mul(0.32));
+    const cloud = smoothstep(0.52, 0.84, n);
     return float(1.0).sub(cloud.mul(0.22).mul(shared.uCloudStrength));
   })();
 }
 
 // ============================================================================
-// 3-MODE WARCRAFT III FOG OF WAR (Rund / Mjuk Hex / Hex + Pure B&W Memory)
+// 3-MODE WARCRAFT III FOG OF WAR (Dynamic WGSL Branching + Exact 3-Hex Soft)
+//   - FoW OFF:  0 texture taps (previously 9!)
+//   - Rund:     1 texture tap  (previously 9!)
+//   - Hex:      1 texture tap  (previously 9!)
+//   - Mjuk Hex: 3 texture taps (exact Voronoi wedge, previously 9!)
 // ============================================================================
 const HEX_R = 2.6;
 const HEX_SQRT3 = 1.732050808;
 const INV_APOTHEM = 1.0 / (HEX_R * 0.866025404);
+const INV_PI_OVER_3 = 3.0 / Math.PI;
 
 const axialToWorldTSL = Fn(([q, r]: [any, any]) => {
   return vec2(q.add(r.mul(0.5)).mul(HEX_R * HEX_SQRT3), r.mul(HEX_R * 1.5));
@@ -154,69 +143,118 @@ const hexDistTSL = Fn(([d]: [any]) => {
   return max(a.x, a.x.mul(0.5).add(a.y.mul(0.866025404)));
 });
 
-const HEX_OFFSETS: [number, number][] = [
-  [0, 0],
-  [1, 0],
-  [-1, 0],
-  [0, 1],
-  [0, -1],
-  [1, -1],
-  [-1, 1],
-];
+// Map sector index 0..5 (0°, 60°, 120°, 180°, 240°, 300°) to axial neighbor offset (dq, dr)
+const hexNeighborOffsetTSL = Fn(([idx]: [any]) => {
+  const o0 = vec2(1.0, 0.0);
+  const o1 = vec2(0.0, 1.0);
+  const o2 = vec2(-1.0, 1.0);
+  const o3 = vec2(-1.0, 0.0);
+  const o4 = vec2(0.0, -1.0);
+  const o5 = vec2(1.0, -1.0);
+  return select(
+    idx.lessThan(0.5),
+    o0,
+    select(
+      idx.lessThan(1.5),
+      o1,
+      select(
+        idx.lessThan(2.5),
+        o2,
+        select(idx.lessThan(3.5), o3, select(idx.lessThan(4.5), o4, o5))
+      )
+    )
+  );
+});
 
 export function sampleCrownfallFowNode(worldXZ: any, shared: SharedWorldUniforms) {
-  const mapSize = shared.uMapSize;
-  const halfSize = mapSize.mul(0.5);
-  const fowTex = shared.fowTexture;
+  return Fn(() => {
+    const mapSize = shared.uMapSize;
+    const halfSize = mapSize.mul(0.5);
+    const fowTex = shared.fowTexture;
+    const result = vec2(1.0, 1.0).toVar();
 
-  // Mode 0: Round classic RTS
-  const uvRound = clamp(worldXZ.add(halfSize).div(mapSize), 0.0, 1.0);
-  const rawRound = texture(fowTex, uvRound).rg;
-  const roundState = vec2(smoothstep(0.04, 0.86, rawRound.x), smoothstep(0.08, 0.88, rawRound.y));
+    // Dynamic WGSL branch: only evaluate the active FoW mode!
+    If(shared.uFogOfWarHexMode.lessThan(0.5), () => {
+      // Mode 0: Round classic RTS (1 tap)
+      const uvRound = clamp(worldXZ.add(halfSize).div(mapSize), 0.0, 1.0);
+      const rawRound = texture(fowTex, uvRound).rg;
+      result.assign(
+        vec2(smoothstep(0.04, 0.86, rawRound.x), smoothstep(0.08, 0.88, rawRound.y))
+      );
+    })
+      .ElseIf(shared.uFogOfWarHexMode.greaterThan(1.5), () => {
+        // Mode 2: Crisp Hex (1 tap)
+        const qr0 = worldToAxialRoundTSL(worldXZ);
+        const c0 = axialToWorldTSL(qr0.x, qr0.y);
+        const uvCrisp = clamp(c0.add(halfSize).div(mapSize), 0.0, 1.0);
+        const rawCrisp = texture(fowTex, uvCrisp).rg;
+        result.assign(
+          vec2(smoothstep(0.26, 0.56, rawCrisp.x), smoothstep(0.30, 0.60, rawCrisp.y))
+        );
+      })
+      .Else(() => {
+        // Mode 1: Mjuk Hex — exact 3-nearest-hex Voronoi wedge blend (3 taps instead of 7!)
+        const feather = 0.28;
+        const qr0 = worldToAxialRoundTSL(worldXZ);
+        const c0 = axialToWorldTSL(qr0.x, qr0.y);
+        const d0 = worldXZ.sub(c0);
 
-  // Mode 2: Crisp Hex
-  const qr0 = worldToAxialRoundTSL(worldXZ);
-  const c0 = axialToWorldTSL(qr0.x, qr0.y);
-  const uvCrisp = clamp(c0.add(halfSize).div(mapSize), 0.0, 1.0);
-  const rawCrisp = texture(fowTex, uvCrisp).rg;
-  const crispState = vec2(smoothstep(0.26, 0.56, rawCrisp.x), smoothstep(0.30, 0.60, rawCrisp.y));
+        const ang = atan2(d0.y, d0.x);
+        const sector = mod(ang.mul(INV_PI_OVER_3).add(6.0), 6.0);
+        const idxA = floor(sector);
+        const idxB = mod(idxA.add(1.0), 6.0);
+        const offA = hexNeighborOffsetTSL(idxA);
+        const offB = hexNeighborOffsetTSL(idxB);
 
-  // Mode 1: Mjuk Hex (True pointy-top Hex-SDF smoothstep feather across 7-hex neighborhood!)
-  const feather = 0.28;
-  let accum: any = vec2(0.0, 0.0);
-  let wSum: any = float(0.0);
+        const cA = axialToWorldTSL(qr0.x.add(offA.x), qr0.y.add(offA.y));
+        const cB = axialToWorldTSL(qr0.x.add(offB.x), qr0.y.add(offB.y));
 
-  for (let i = 0; i < HEX_OFFSETS.length; i++) {
-    const [oq, or] = HEX_OFFSETS[i];
-    const c = axialToWorldTSL(qr0.x.add(oq), qr0.y.add(or));
-    const hd = hexDistTSL(worldXZ.sub(c)).mul(INV_APOTHEM);
-    const w = float(1.0).sub(smoothstep(1.0 - feather, 1.0 + feather, hd));
-    const uvHex = clamp(c.add(halfSize).div(mapSize), 0.0, 1.0);
-    const rawHex = texture(fowTex, uvHex).rg;
-    const hexVal = vec2(smoothstep(0.26, 0.56, rawHex.x), smoothstep(0.18, 0.72, rawHex.y));
-    accum = accum.add(hexVal.mul(w));
-    wSum = wSum.add(w);
-  }
-  const softHexState = accum.div(max(wSum, 0.0001));
+        const w0 = float(1.0).sub(
+          smoothstep(1.0 - feather, 1.0 + feather, hexDistTSL(d0).mul(INV_APOTHEM))
+        );
+        const wA = float(1.0).sub(
+          smoothstep(1.0 - feather, 1.0 + feather, hexDistTSL(worldXZ.sub(cA)).mul(INV_APOTHEM))
+        );
+        const wB = float(1.0).sub(
+          smoothstep(1.0 - feather, 1.0 + feather, hexDistTSL(worldXZ.sub(cB)).mul(INV_APOTHEM))
+        );
 
-  const isRound = shared.uFogOfWarHexMode.lessThan(0.5);
-  const isCrisp = shared.uFogOfWarHexMode.greaterThan(1.5);
-  return select(isRound, roundState, select(isCrisp, crispState, softHexState));
+        const raw0 = texture(fowTex, clamp(c0.add(halfSize).div(mapSize), 0.0, 1.0)).rg;
+        const rawA = texture(fowTex, clamp(cA.add(halfSize).div(mapSize), 0.0, 1.0)).rg;
+        const rawB = texture(fowTex, clamp(cB.add(halfSize).div(mapSize), 0.0, 1.0)).rg;
+
+        const v0 = vec2(smoothstep(0.26, 0.56, raw0.x), smoothstep(0.18, 0.72, raw0.y));
+        const vA = vec2(smoothstep(0.26, 0.56, rawA.x), smoothstep(0.18, 0.72, rawA.y));
+        const vB = vec2(smoothstep(0.26, 0.56, rawB.x), smoothstep(0.18, 0.72, rawB.y));
+
+        const accum = v0.mul(w0).add(vA.mul(wA)).add(vB.mul(wB));
+        const wSum = max(w0.add(wA).add(wB), 0.0001);
+        result.assign(accum.div(wSum));
+      });
+
+    return result;
+  })();
 }
 
 export function createCrownfallFowOutputNode(shared: SharedWorldUniforms) {
-  const fowState = sampleCrownfallFowNode(positionWorld.xz, shared);
-  const explored = fowState.x;
-  const visible = fowState.y;
+  return Fn(() => {
+    const finalRgb = output.rgb.toVar();
 
-  const shroudCol = vec3(0.0025, 0.0025, 0.003);
-  const luma = dot(output.rgb, vec3(0.299, 0.587, 0.114));
-  const bwMemoryCol = vec3(luma.mul(0.56));
-  const litCol = mix(bwMemoryCol, output.rgb, visible);
-  const fowRgb = mix(shroudCol, litCol, explored);
+    // Dynamic WGSL branch: 0 FoW texture samples when Fog of War is disabled!
+    If(shared.uFogOfWarEnabled.greaterThan(0.5), () => {
+      const fowState = sampleCrownfallFowNode(positionWorld.xz, shared);
+      const explored = fowState.x;
+      const visible = fowState.y;
 
-  const finalRgb = select(shared.uFogOfWarEnabled.greaterThan(0.5), fowRgb, output.rgb);
-  return vec4(finalRgb, output.a);
+      const shroudCol = vec3(0.008, 0.012, 0.022);
+      const luma = dot(output.rgb, vec3(0.299, 0.587, 0.114));
+      const bwMemoryCol = vec3(luma.mul(0.50), luma.mul(0.54), luma.mul(0.62));
+      const litCol = mix(bwMemoryCol, output.rgb, visible);
+      finalRgb.assign(mix(shroudCol, litCol, explored));
+    });
+
+    return vec4(finalRgb, output.a);
+  })();
 }
 
 // ============================================================================

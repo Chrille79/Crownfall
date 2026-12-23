@@ -223,7 +223,7 @@ async function bootstrap() {
     powerPreference: 'high-performance',
     trackTimestamp: true, // GPU time in the performance bar
   });
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
   renderer.setSize(window.innerWidth, window.innerHeight);
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -556,7 +556,7 @@ async function bootstrap() {
   aoPass.distanceExponent.value = 1.7;
   aoPass.thickness.value = 1.4;
   aoPass.scale.value = 1.2;
-  aoPass.samples.value = 12;
+  aoPass.samples.value = 6;
 
   const uAoBlend = uniform(0.76);
   // Fade GTAO smoothly to 0 on the distant ocean & skybox horizon so no half-res depth crease appears on the horizon
@@ -564,12 +564,27 @@ async function bootstrap() {
   const aoFactor = mix(1.0, aoPass.getTextureNode().r, uAoBlend.mul(aoDepthFade));
   const colorWithAo = vec4(scenePassColor.rgb.mul(aoFactor), scenePassColor.a);
 
-  const bloomPass = bloom(colorWithAo, 0.08, 0.50, 0.92);
-  postProcessing.outputNode = colorWithAo.add(bloomPass);
+  const bloomPassWithAo = bloom(colorWithAo, 0.08, 0.50, 0.92);
+  const bloomPassNoAo = bloom(scenePassColor, 0.08, 0.50, 0.92);
+  let activeBloomPass = bloomPassWithAo;
+  postProcessing.outputNode = colorWithAo.add(activeBloomPass);
 
   // 6. Wire Interactive HUD Controls
+  let ssaoEnabled = true;
   let bloomEnabled = true;
+  let bloomPassActive = false;
   let cloudsEnabled = true;
+
+  const rebuildPostOutput = () => {
+    const baseNode = ssaoEnabled ? colorWithAo : scenePassColor;
+    activeBloomPass = ssaoEnabled ? bloomPassWithAo : bloomPassNoAo;
+    const wantBloom = bloomEnabled && atmosphere.current.bloomStrength > 0.005;
+    bloomPassActive = wantBloom;
+    activeBloomPass.strength.value = wantBloom ? atmosphere.current.bloomStrength : 0;
+    postProcessing.outputNode = wantBloom ? baseNode.add(activeBloomPass) : baseNode;
+    postProcessing.needsUpdate = true;
+  };
+  rebuildPostOutput();
 
   const mapButtons = document.querySelectorAll<HTMLButtonElement>('#map-buttons .cam-btn');
   mapButtons.forEach((btn) => {
@@ -599,15 +614,27 @@ async function bootstrap() {
     });
   });
 
+  const skyboxToggle = document.getElementById('toggle-skybox') as HTMLInputElement;
+  skyboxToggle.addEventListener('change', () => {
+    atmosphere.setSkyboxVisible(skyboxToggle.checked);
+  });
+
+  const oceanToggle = document.getElementById('toggle-ocean') as HTMLInputElement;
+  oceanToggle.addEventListener('change', () => {
+    atmosphere.setOceanVisible(oceanToggle.checked);
+  });
+
   const ssaoToggle = document.getElementById('toggle-ssao') as HTMLInputElement;
   ssaoToggle.addEventListener('change', () => {
-    uAoBlend.value = ssaoToggle.checked ? 0.76 : 0.0;
+    ssaoEnabled = ssaoToggle.checked;
+    uAoBlend.value = ssaoEnabled ? 0.76 : 0.0;
+    rebuildPostOutput();
   });
 
   const bloomToggle = document.getElementById('toggle-bloom') as HTMLInputElement;
   bloomToggle.addEventListener('change', () => {
     bloomEnabled = bloomToggle.checked;
-    bloomPass.strength.value = bloomEnabled ? atmosphere.current.bloomStrength : 0;
+    rebuildPostOutput();
   });
 
   const cloudsToggle = document.getElementById('toggle-clouds') as HTMLInputElement;
@@ -960,8 +987,13 @@ async function bootstrap() {
 
     const cur = atmosphere.current;
     renderer.toneMappingExposure = cur.exposure;
-    scene.environmentIntensity = 0.24 * (1 - cur.nightFactor * 0.45);
-    bloomPass.strength.value = bloomEnabled ? cur.bloomStrength : 0;
+    scene.environmentIntensity = 0.14 * (1 - cur.nightFactor * 0.45);
+    const wantBloom = bloomEnabled && cur.bloomStrength > 0.005;
+    if (wantBloom !== bloomPassActive) {
+      rebuildPostOutput();
+    } else if (wantBloom) {
+      activeBloomPass.strength.value = cur.bloomStrength;
+    }
 
     if (activeRuntime) {
       activeRuntime.water.updateLighting({
@@ -976,14 +1008,14 @@ async function bootstrap() {
       activeRuntime.water.update(dt, elapsed);
       activeRuntime.treeManager.update(dt);
       activeRuntime.economyNodes.update(dt);
-      activeRuntime.enemyBuildings.update(dt);
-      activeRuntime.construction.update(dt);
       const fowQuery = activeRuntime.fogOfWar.isEnabled()
         ? activeRuntime.fogOfWar.getVisibilityAt
         : undefined;
+      activeRuntime.enemyBuildings.update(dt, fowQuery);
+      activeRuntime.construction.update(dt);
       activeRuntime.redConstruction?.update(dt, fowQuery);
       if (aiEnabled && !activeRuntime.gameOver) activeRuntime.ai?.update(dt);
-      activeRuntime.units.update(dt, elapsed, fowQuery);
+      activeRuntime.units.update(dt, elapsed, fowQuery, camera);
       const unitPositions = activeRuntime.units.getPositions();
       activeRuntime.fogOfWar.setDynamicVisionPositions(unitPositions);
       activeRuntime.fogOfWar.update(dt);
@@ -1010,8 +1042,7 @@ async function bootstrap() {
           hpBarsLayerEl.appendChild(el);
           hpBarDom.set(b.id, el);
         }
-        el.style.left = `${sx}px`;
-        el.style.top = `${sy}px`;
+        el.style.transform = `translate3d(${sx}px, ${sy}px, 0) translate(-50%, -50%)`;
         const fillEl = el.firstElementChild as HTMLDivElement;
         fillEl.style.width = `${Math.max(0, Math.min(100, (b.hp / b.maxHp) * 100))}%`;
       }

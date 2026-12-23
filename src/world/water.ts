@@ -194,26 +194,141 @@ function createEmeraldMatchedAtlas(sourceTex: THREE.Texture): THREE.CanvasTextur
   return tex;
 }
 
-// Lift outer grass rim bevel vertices (y ≈ -0.05 on outer hex edge) flush to y = 0.00 so flat KayKit
-// river, coast & road tiles blend seamlessly into our borderless Egen Hex emerald grass!
-function createSeamlessGrassRimGeometry(src: THREE.BufferGeometry): THREE.BufferGeometry {
+// Strip the flat blue water-slab triangles from KayKit hex_coast_* tiles so their sandy beaches
+// plunge seamlessly into our single unified water surface with zero overlapping hex flaps!
+function stripCoastWaterTriangles(src: THREE.BufferGeometry): THREE.BufferGeometry {
+  const geom = src.clone();
+  const uvAttr = geom.attributes.uv as THREE.BufferAttribute | undefined;
+  const idx = geom.index;
+  if (!uvAttr || !idx) return geom;
+
+  const isWaterVert = (vi: number) => {
+    const u = uvAttr.getX(vi);
+    const v = uvAttr.getY(vi);
+    return u < 0.25 && v > 0.24 && v < 0.51;
+  };
+
+  const kept: number[] = [];
+  for (let i = 0; i < idx.count; i += 3) {
+    const a = idx.getX(i);
+    const b = idx.getX(i + 1);
+    const c = idx.getX(i + 2);
+    if (isWaterVert(a) && isWaterVert(b) && isWaterVert(c)) continue;
+    kept.push(a, b, c);
+  }
+  geom.setIndex(kept);
+  return geom;
+}
+
+const LOCAL_HEX_EDGE_NORMALS: [number, number][] = Array.from({ length: 6 }, (_, i) => {
+  const a = (i * Math.PI) / 3;
+  return [Math.cos(a), Math.sin(a)];
+});
+const HEX_OUTER_CORNER_R = 2 / Math.sqrt(3); // ~1.1547
+
+// Make flat KayKit river, coast & road tiles fuse seamlessly into our borderless Egen Hex grass!
+// - Preserves the recessed 45° road bevel (c3r2 at y = -0.05) AND keeps roads 100% watertight!
+// - Collapses the 5% outer grass hex-border bevel (r ≈ 1.097 -> 1.155 & d ≈ 0.95 -> 1.00) flush onto
+//   the outer hex edge so there is zero notch between adjacent grass rims on road tiles.
+function createSeamlessGrassRimGeometry(
+  src: THREE.BufferGeometry,
+  isFlatRoad = false
+): THREE.BufferGeometry {
   const geom = src.clone();
   const pos = geom.attributes.position as THREE.BufferAttribute;
   const uv = geom.attributes.uv as THREE.BufferAttribute | undefined;
   if (!pos || !uv) return geom;
 
+  const isGrassVertex = (i: number) => {
+    const u = uv.getX(i);
+    const v = uv.getY(i);
+    return u < 0.125 && v > 0.48 && v < 0.76;
+  };
+
+  // Track outer-rim positions shared with road/sand/water so we never pull grass away from a road curb
+  const posKey = (x: number, y: number, z: number) =>
+    `${Math.round(x * 1000)},${Math.round(y * 1000)},${Math.round(z * 1000)}`;
+  const nonGrassRimKeys = new Set<string>();
+  if (isFlatRoad) {
+    for (let i = 0; i < pos.count; i++) {
+      if (isGrassVertex(i)) continue;
+      const x = pos.getX(i);
+      const y = pos.getY(i);
+      const z = pos.getZ(i);
+      if (y > -0.075 && y < -0.01 && Math.hypot(x, z) > 0.92) {
+        nonGrassRimKeys.add(posKey(x, y, z));
+      }
+    }
+  }
+
   for (let i = 0; i < pos.count; i++) {
+    if (!isGrassVertex(i)) continue;
     const x = pos.getX(i);
     const y = pos.getY(i);
     const z = pos.getZ(i);
-    const u = uv.getX(i);
-    const v = uv.getY(i);
-    const isGrassUV = u < 0.125 && v > 0.48 && v < 0.76;
     const r = Math.hypot(x, z);
-    if (isGrassUV && y > -0.075 && y < -0.01 && r > 0.94) {
-      pos.setY(i, 0.0);
+
+    // 1. Lift outer grass bevel (y = -0.05) to y = 0.00, except vertices shared with the recessed road bed
+    if (y > -0.075 && y < -0.01 && r > 0.94) {
+      if (!isFlatRoad || !nonGrassRimKeys.has(posKey(x, y, z))) {
+        pos.setY(i, 0.0);
+      }
+      continue;
+    }
+
+    // 2. On flat road tiles, push the 5%-inset grass-top hex bevel ring (corners r ≈ 1.097 & curb ends
+    //    d ≈ 0.95 at y = 0.00) flush onto the outer hex boundary so the recessed road curb continues
+    //    straight across hex boundaries with zero perpendicular V-notch between grass tiles!
+    if (isFlatRoad && Math.abs(y) < 0.005) {
+      if (r > 1.07 && r < 1.125) {
+        const sc = HEX_OUTER_CORNER_R / r;
+        pos.setXYZ(i, x * sc, y, z * sc);
+      } else {
+        let bestEdge = -1;
+        let bestProj = -Infinity;
+        for (let e = 0; e < 6; e++) {
+          const [ex, ez] = LOCAL_HEX_EDGE_NORMALS[e];
+          const proj = x * ex + z * ez;
+          if (proj > bestProj) {
+            bestProj = proj;
+            bestEdge = e;
+          }
+        }
+        if (bestEdge >= 0 && bestProj > 0.92 && bestProj < 0.975) {
+          const [ex, ez] = LOCAL_HEX_EDGE_NORMALS[bestEdge];
+          const push = 1.0 - bestProj;
+          pos.setXYZ(i, x + ex * push, y, z + ez * push);
+        }
+      }
     }
   }
+
+  // Drop collapsed/vertical outer-rim grass bevel triangles on flat road tiles so vertex normals
+  // stay crisp and flat across hex seams (zero dark shading crease along the hex edge!)
+  if (isFlatRoad && geom.index) {
+    const idx = geom.index;
+    const kept: number[] = [];
+    for (let i = 0; i < idx.count; i += 3) {
+      const a = idx.getX(i);
+      const b = idx.getX(i + 1);
+      const c = idx.getX(i + 2);
+      if (isGrassVertex(a) && isGrassVertex(b) && isGrassVertex(c)) {
+        const ya = pos.getY(a);
+        const yb = pos.getY(b);
+        const yc = pos.getY(c);
+        if (ya > -0.1 && yb > -0.1 && yc > -0.1) {
+          const ax = pos.getX(a), az = pos.getZ(a);
+          const bx = pos.getX(b), bz = pos.getZ(b);
+          const cx = pos.getX(c), cz = pos.getZ(c);
+          const areaXZ = Math.abs((bx - ax) * (cz - az) - (cx - ax) * (bz - az)) * 0.5;
+          if (areaXZ < 1e-4) continue;
+        }
+      }
+      kept.push(a, b, c);
+    }
+    geom.setIndex(kept);
+  }
+
   pos.needsUpdate = true;
   geom.computeVertexNormals();
   return geom;
@@ -308,15 +423,8 @@ export function buildWaterSystem(
 
   for (const cell of map.hexCells) {
     if (cell.biome === 'water') {
-      pushInstance('tiles/base/hex_water.gltf', cell.cx, VALLEY_Y, cell.cz, 0, HEX_SCALE_Y);
-      pushInstance(
-        'tiles/base/hex_water.gltf',
-        cell.cx,
-        VALLEY_Y - HEX_SCALE_Y + 0.05,
-        cell.cz,
-        0,
-        5.5
-      );
+      // Open lakes, ponds & bays are rendered seamlessly by the single unified water surface in atmosphere.ts!
+      continue;
     } else if (cell.biome === 'river') {
       const isBridgeHex =
         map.bridgeHex !== undefined &&
@@ -399,24 +507,25 @@ export function buildWaterSystem(
   for (const [asset, matrices] of buckets.entries()) {
     const info = bank.getGeometryAndMaterial(asset);
     if (!info || matrices.length === 0) continue;
+    const isCoastTile = asset.includes('hex_coast_');
+    const isFlatRoadTile = asset.includes('hex_road_') && !asset.includes('_sloped_');
+    const baseGeom = isCoastTile ? stripCoastWaterTriangles(info.geometry) : info.geometry;
     // Lift outer grass bevel on flat river, coast & flat road tiles so they fuse invisibly into Egen Hex!
-    const isFlatSeamlessTile =
-      asset.includes('hex_river_') ||
-      asset.includes('hex_coast_') ||
-      (asset.includes('hex_road_') && !asset.includes('_sloped_'));
+    const isFlatSeamlessTile = asset.includes('hex_river_') || isCoastTile || isFlatRoadTile;
     const seamlessGeom = isFlatSeamlessTile
-      ? createSeamlessGrassRimGeometry(info.geometry)
-      : info.geometry;
+      ? createSeamlessGrassRimGeometry(baseGeom, isFlatRoadTile)
+      : baseGeom;
 
     const inst = new THREE.InstancedMesh(seamlessGeom, emeraldMat, matrices.length);
-    inst.castShadow = true;
+    // Flat ground road/coast/river tiles only need to receive shadows, saving shadow-map GPU triangles!
+    inst.castShadow = !isFlatSeamlessTile;
     inst.receiveShadow = true;
     for (let i = 0; i < matrices.length; i++) {
       inst.setMatrixAt(i, matrices[i]);
     }
     inst.instanceMatrix.needsUpdate = true;
     group.add(inst);
-    instancedMeshes.push({ mesh: inst, origGeom: info.geometry, seamlessGeom });
+    instancedMeshes.push({ mesh: inst, origGeom: baseGeom, seamlessGeom });
   }
 
   return {

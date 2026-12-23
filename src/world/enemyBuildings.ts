@@ -48,7 +48,10 @@ export interface EnemyBuildingsManager {
   findAtPoint: (x: number, z: number, extraPad?: number, accept?: (b: EnemyBuilding) => boolean) => EnemyBuilding | null;
   findNearestAlive: (x: number, z: number, maxDist?: number, accept?: (b: EnemyBuilding) => boolean) => EnemyBuilding | null;
   damageBuilding: (b: EnemyBuilding, damage: number) => { destroyedNow: boolean };
-  update: (dt: number) => void;
+  update: (
+    dt: number,
+    fowQuery?: (x: number, z: number) => { explored: number; visible: number }
+  ) => void;
 }
 
 export function createEnemyBuildingsManager(bank: AssetBank): EnemyBuildingsManager {
@@ -141,9 +144,25 @@ export function createEnemyBuildingsManager(bank: AssetBank): EnemyBuildingsMana
       return { destroyedNow: false };
     },
 
-    update(dt) {
+    update(dt, fowQuery) {
       for (const b of buildings) {
         if (b.towerCooldown > 0) b.towerCooldown = Math.max(0, b.towerCooldown - dt);
+
+        // Keep unexplored enemy buildings hidden so their silhouette never spoils the enemy base in Fog of War!
+        if (!b.destroyed && b.team === 'red') {
+          if (fowQuery) {
+            const exp = fowQuery(b.x, b.z).explored;
+            if (exp >= 0.25) {
+              b.hidden = false;
+              b.mesh.visible = true;
+            } else {
+              b.mesh.visible = false;
+            }
+          } else {
+            b.mesh.visible = true;
+          }
+        }
+
         if (b.destroyed || b.shakeTimer <= 0) continue;
         b.shakeTimer = Math.max(0, b.shakeTimer - dt);
         if (b.shakeTimer <= 0) {

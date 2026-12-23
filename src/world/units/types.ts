@@ -158,6 +158,7 @@ export interface UnitSystem {
   update: (
     dt: number,
     elapsed: number,
-    fowQuery?: FowQuery
+    fowQuery?: FowQuery,
+    camera?: THREE.Camera
   ) => void;
 }
