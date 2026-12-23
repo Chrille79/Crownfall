@@ -16,6 +16,7 @@ import {
   getTerrainHeight,
   getTerrainNormal,
 } from './mapData';
+import type { UnitTeam } from './teams';
 
 export interface MapCameraPreset {
   id: string;
@@ -36,6 +37,7 @@ export interface MapVisionSource {
 export type InitialWorkerRole = 'wood' | 'stone' | 'gold';
 
 export interface WorkerSpawn {
+  team: UnitTeam;
   x: number;
   z: number;
   yaw: number;
@@ -51,7 +53,9 @@ export interface MinimapLandmark {
   requiresExplored?: boolean;
 }
 
-export interface EnemyUnitSpawn {
+/** Guards its post, and is never commanded by the AI player. */
+export interface GarrisonSpawn {
+  team: UnitTeam;
   x: number;
   z: number;
   yaw: number;
@@ -76,8 +80,7 @@ export interface WorldMapData {
   defaultCameraId: string;
   staticVisionSources: MapVisionSource[];
   workerSpawns: WorkerSpawn[];
-  enemyUnitSpawns: EnemyUnitSpawn[]; // Garrison: guards its post and is never commanded by the AI player
-  enemyWorkerSpawns: WorkerSpawn[]; // Empty on maps without an AI player
+  garrisonSpawns: GarrisonSpawn[];
   minimapLandmarks: MinimapLandmark[];
   shadowExtent: number;
   maxCameraDist: number;
@@ -544,15 +547,14 @@ export function getDemoValleyMap(): WorldMapData {
       { x: FARM_CENTER.x, z: FARM_CENTER.z, y: FARM_Y + 2, radius: 18 },
     ],
     workerSpawns: [
-      { x: -19.5, z: 11.2, yaw: -Math.PI * 0.65, role: 'wood' },
-      { x: -24.0, z: 11.5, yaw: -1.8, role: 'stone' },
+      { team: 'blue', x: -19.5, z: 11.2, yaw: -Math.PI * 0.65, role: 'wood' },
+      { team: 'blue', x: -24.0, z: 11.5, yaw: -1.8, role: 'stone' },
     ],
-    enemyUnitSpawns: [
-      { x: 20.5, z: 12.5, yaw: -2.2, unitType: 'knight' },
-      { x: 26.5, z: 12.0, yaw: -2.4, unitType: 'archer' },
-      { x: 24.0, z: 18.5, yaw: -2.1, unitType: 'knight' },
+    garrisonSpawns: [
+      { team: 'red', x: 20.5, z: 12.5, yaw: -2.2, unitType: 'knight' },
+      { team: 'red', x: 26.5, z: 12.0, yaw: -2.4, unitType: 'archer' },
+      { team: 'red', x: 24.0, z: 18.5, yaw: -2.1, unitType: 'knight' },
     ],
-    enemyWorkerSpawns: [],
     minimapLandmarks: [
       { x: CITADEL_CENTER.x, z: CITADEL_CENTER.z, color: '#38bdf8', size: 7, shape: 'square' },
       { x: 25, z: 16, color: '#f87171', size: 6, shape: 'square', requiresExplored: true },

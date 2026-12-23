@@ -1,5 +1,6 @@
 import { soundManager } from '../../audio/soundManager';
 import { WATER_Y } from '../mapData';
+import { PLAYER_TEAM } from '../teams';
 import type { UnitCombat } from './combat';
 import type { UnitEffects } from './effects';
 import type { UnitGathering } from './gathering';
@@ -15,7 +16,7 @@ export function createUnitCommands(
   world: UnitWorld,
   { switchUnitAnim, syncCarriedVisuals }: UnitFactory,
   { showPing }: UnitEffects,
-  { getSelectedBlueUnits, refreshSelectionRings }: UnitSelection,
+  { getSelectedUnits, refreshSelectionRings }: UnitSelection,
   { clearUnitTargets, orderMove, stopMoving }: UnitMovement,
   { assignUnitAttackBuilding, assignUnitAttackUnit, findNearestEnemyUnit }: UnitCombat,
   {
@@ -29,13 +30,13 @@ export function createUnitCommands(
   }: UnitGathering,
   { orderHeal }: UnitHealing
 ) {
-  const { bases, economyNodes, enemyBuildings, getUnitRadius, map, treeManager, units } = world;
+  const { baseOf, economyNodes, enemyBuildings, getUnitRadius, map, treeManager, units } = world;
 
   let activeMode: WorkerCommandMode = 'wood';
 
   const setMode = (mode: WorkerCommandMode) => {
     activeMode = mode;
-    const targets = getSelectedBlueUnits();
+    const targets = getSelectedUnits();
     for (const u of targets) {
       if (mode === 'idle' || u.unitType !== 'worker') {
         clearUnitTargets(u);
@@ -68,10 +69,10 @@ export function createUnitCommands(
     const reach = 2.05 * world.scaleMultiplier;
     const distTo = (u: GameUnit) => Math.hypot(u.pos.x - x, u.pos.z - z);
     const patient = units
-      .filter((u) => u.alive && u.team === 'blue' && u.hp < u.maxHp && distTo(u) < reach)
+      .filter((u) => u.alive && u.team === PLAYER_TEAM && u.hp < u.maxHp && distTo(u) < reach)
       .sort((a, b) => distTo(a) - distTo(b))[0];
     // In the middle of a fight the click may be meant for the foe
-    if (!patient || findNearestEnemyUnit(x, z, 'blue', distTo(patient))) return null;
+    if (!patient || findNearestEnemyUnit(x, z, PLAYER_TEAM, distTo(patient))) return null;
     const healer = priests.sort((a, b) => distTo(a) - distTo(b)).find((u) => orderHeal(u, patient));
     if (healer) showPing('#4ade80', patient.pos.x, patient.pos.y + 0.25, patient.pos.z);
     return healer ?? null;
@@ -87,12 +88,12 @@ export function createUnitCommands(
     const clampedZ = Math.max(-map.halfMap + 4, Math.min(map.halfMap - 4, z));
     const ty = Math.max(WATER_Y + 0.1, map.getTerrainHeight(clampedX, clampedZ));
 
-    // 1. Left-click directly on a friendly Blue unit -> select it!
+    // 1. Left-click directly on a friendly unit -> select it!
     if (!forceCommand) {
       let clickedUnit: GameUnit | null = null;
       let bestDist = 1.85 * world.scaleMultiplier;
       for (const u of units) {
-        if (!u.alive || u.team !== 'blue') continue;
+        if (!u.alive || u.team !== PLAYER_TEAM) continue;
         const d = Math.hypot(u.pos.x - clampedX, u.pos.z - clampedZ);
         if (d < bestDist) {
           bestDist = d;
@@ -101,7 +102,7 @@ export function createUnitCommands(
       }
       if (clickedUnit) {
         for (const u of units) {
-          if (u.team === 'blue') u.selected = u === clickedUnit;
+          if (u.team === PLAYER_TEAM) u.selected = u === clickedUnit;
         }
         refreshSelectionRings();
         soundManager.playUI('selectUnit');
@@ -109,7 +110,7 @@ export function createUnitCommands(
       }
     }
 
-    let targets = getSelectedBlueUnits();
+    let targets = getSelectedUnits();
     if (targets.length === 0) return;
 
     const healer = healAt(clampedX, clampedZ, targets);
@@ -121,11 +122,11 @@ export function createUnitCommands(
       }
     }
 
-    // 2. Clicked an ENEMY RED UNIT -> Attack order!
+    // 2. Clicked an enemy unit -> Attack order!
     const clickedEnemy = findNearestEnemyUnit(
       clampedX,
       clampedZ,
-      'blue',
+      PLAYER_TEAM,
       2.6 * world.scaleMultiplier,
       (foe) => !fowQuery || fowQuery(foe.pos.x, foe.pos.z).visible > 0.35 // Same limit as when they are drawn
     );
@@ -140,12 +141,12 @@ export function createUnitCommands(
       return;
     }
 
-    // 3. Clicked a DESTRUCTIBLE RED ENEMY BUILDING -> Siege Attack order!
+    // 3. Clicked a destructible enemy building -> Siege Attack order!
     const clickedBuilding = enemyBuildings.findAtPoint(
       clampedX,
       clampedZ,
       1.8,
-      (b) => b.team === 'red' && !b.hidden && (!fowQuery || fowQuery(b.x, b.z).explored > 0.35) // Buildings stay known once explored
+      (b) => b.team !== PLAYER_TEAM && !b.hidden && (!fowQuery || fowQuery(b.x, b.z).explored > 0.35) // Buildings stay known once explored
     );
     if (clickedBuilding) {
       showPing('#ef4444', clickedBuilding.x, clickedBuilding.y + 0.25, clickedBuilding.z);
@@ -161,7 +162,7 @@ export function createUnitCommands(
     const workers = targets.filter((u) => u.unitType === 'worker');
 
     // 4. Clicked an incomplete Construction Site -> send workers to finish building!
-    const nearSite = bases.blue.construction.findNearestIncompleteSite(clampedX, clampedZ);
+    const nearSite = baseOf(PLAYER_TEAM).construction.findNearestIncompleteSite(clampedX, clampedZ);
     if (nearSite && workers.length > 0 && Math.hypot(nearSite.x - clampedX, nearSite.z - clampedZ) < 4.5) {
       showPing('#facc15', nearSite.x, nearSite.y + 0.25, nearSite.z);
       soundManager.playUI('orderMove');

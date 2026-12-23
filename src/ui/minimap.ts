@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { HexCell } from '../world/mapData';
 import type { FogOfWarSystem } from '../world/fogOfWar';
+import { PLAYER_TEAM, TEAM_INFO } from '../world/teams';
 import { FOREST_BLOCK_TREE_COUNT, type WorldMapData } from '../world/worldMap';
 
 export interface MinimapController {
@@ -9,7 +10,7 @@ export interface MinimapController {
   update: (
     fogOfWar: FogOfWarSystem,
     unitPositions: THREE.Vector3[],
-    enemyPositions: THREE.Vector3[],
+    enemies: { color: string; positions: THREE.Vector3[] }[],
     camTarget: THREE.Vector3,
     camDist: number
   ) => void;
@@ -123,7 +124,7 @@ export function createMinimap(
     refreshTerrain() {
       if (currentMap) bakeTerrainBase(currentMap);
     },
-    update(fogOfWar, unitPositions, enemyPositions, camTarget, camDist) {
+    update(fogOfWar, unitPositions, enemies, camTarget, camDist) {
       if (!currentMap) return;
       frameSkip++;
       if (frameSkip % 3 !== 1) return; // Smooth ~30–40 Hz minimap update with near-zero CPU cost
@@ -189,7 +190,7 @@ export function createMinimap(
         }
       }
 
-      // Draw visible enemies in red and the player's units as bright cyan dots
+      // Draw visible enemies, then the player's units
       ctx.strokeStyle = '#071420';
       ctx.lineWidth = 1.2;
       const drawDots = (positions: THREE.Vector3[], color: string) => {
@@ -202,11 +203,13 @@ export function createMinimap(
           ctx.stroke();
         }
       };
-      drawDots(
-        enemyPositions.filter((p) => !fogOfWar.isEnabled() || fogOfWar.getVisibilityAt(p.x, p.z).visible > 0.35),
-        '#ff5c5c'
-      );
-      drawDots(unitPositions, '#5ce1ff');
+      for (const { color, positions } of enemies) {
+        drawDots(
+          positions.filter((p) => !fogOfWar.isEnabled() || fogOfWar.getVisibilityAt(p.x, p.z).visible > 0.35),
+          color
+        );
+      }
+      drawDots(unitPositions, TEAM_INFO[PLAYER_TEAM].dotColor);
 
       // Draw current RTS camera viewport box
       const [cx, cy] = worldToPx(camTarget.x, camTarget.z);

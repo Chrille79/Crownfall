@@ -8,7 +8,8 @@ import { buildAtmosphere } from '../world/atmosphere';
 import { MAP_BUILDINGS, MINE_MODELS } from '../world/gameRules';
 import { HEX_R, hexToWorld, worldToHex } from '../world/mapData';
 import { type AxialCoord, createMapFromFile } from '../world/mapFile';
-import { MAP_FILE_ASSETS, buildMapProps } from '../world/mapProps';
+import { buildMapProps, teamModels } from '../world/mapProps';
+import { TEAMS, type UnitTeam, teamAsset } from '../world/teams';
 import { REQUIRED_ASSETS, type WorldPropsResult } from '../world/propsAndBuildings';
 import { buildTerrain } from '../world/terrain';
 import { createSharedWorldUniforms } from '../world/tslShaders';
@@ -16,7 +17,7 @@ import { KAYKIT_WATER_ASSETS, buildWaterSystem } from '../world/water';
 import type { WorldMapData } from '../world/worldMap';
 import { type Item, type MapState, itemRadius, stateToFile } from './mapDoc';
 
-const TEAM_COLORS = { blue: '#3b82f6', red: '#ef4444' };
+const MARKER_COLORS: Record<UnitTeam, string> = { blue: '#3b82f6', red: '#ef4444', green: '#22c55e', yellow: '#eab308' };
 const MAX_OUTLINED_HEXES = 1200;
 
 export type Outline = { hexes: AxialCoord[]; color: string };
@@ -136,7 +137,7 @@ export async function createEditorScene(
   await bank.loadAll(
     [
       ...REQUIRED_ASSETS,
-      ...MAP_FILE_ASSETS,
+      ...TEAMS.flatMap(teamModels),
       ...KAYKIT_WATER_ASSETS,
       ...MAP_FILES.flatMap((f) => f.props.map((p) => p.model)),
       ...extraModels,
@@ -214,7 +215,7 @@ export async function createEditorScene(
     let yaw = 0;
     if (item.kind === 'buildings') {
       const rules = MAP_BUILDINGS[item.data.kind];
-      ({ obj, sink } = fromBank(rules.asset.replaceAll('{team}', item.data.team), rules.scale));
+      ({ obj, sink } = fromBank(teamAsset(rules.asset, item.data.team), rules.scale));
       yaw = item.data.yaw;
     } else if (item.kind === 'goldMines') {
       const model = MINE_MODELS[item.data.owner];
@@ -228,7 +229,7 @@ export async function createEditorScene(
       yaw = item.data.yaw;
     } else if (item.kind === 'units') {
       const job = item.data.type === 'worker' ? (item.data.role ?? 'wood') : item.data.type;
-      const team = markerMat(TEAM_COLORS[item.data.team]);
+      const team = markerMat(MARKER_COLORS[item.data.team]);
       obj = new THREE.Group().add(
         new THREE.Mesh(bodyGeom, team),
         new THREE.Mesh(noseGeom, team),

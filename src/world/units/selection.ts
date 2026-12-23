@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { soundManager } from '../../audio/soundManager';
+import { PLAYER_TEAM, TEAM_INFO } from '../teams';
 import type { GameUnit } from './types';
 import type { UnitWorld } from './world';
 
@@ -10,15 +11,15 @@ export function createUnitSelection(world: UnitWorld) {
   const { units, onSelectionChange } = world;
   const refreshSelectionRings = () => {
     let selCount = 0;
-    let totalBlue = 0;
+    let totalOwn = 0;
     for (const u of units) {
       if (!u.alive) continue;
-      if (u.team === 'red') {
-        u.selectionRingMat.color.set('#ef4444');
+      if (u.team !== PLAYER_TEAM) {
+        u.selectionRingMat.color.set(TEAM_INFO[u.team].color);
         u.selectionRingMat.opacity = 0.72;
         continue;
       }
-      totalBlue++;
+      totalOwn++;
       if (u.selected) selCount++;
       const activeCol =
         u.unitType === 'knight'
@@ -31,24 +32,24 @@ export function createUnitSelection(world: UnitWorld) {
       u.selectionRingMat.color.set(u.selected ? activeCol : '#94a3b8');
       u.selectionRingMat.opacity = u.selected ? 0.92 : 0.28;
     }
-    onSelectionChange?.(selCount, totalBlue);
+    onSelectionChange?.(selCount, totalOwn);
   };
 
-  const getSelectedBlueUnits = () => units.filter((u) => u.alive && u.team === 'blue' && u.selected);
+  const getSelectedUnits = () => units.filter((u) => u.alive && u.team === PLAYER_TEAM && u.selected);
 
   const selectAll = () => {
     for (const u of units) {
-      if (u.alive && u.team === 'blue') u.selected = true;
+      if (u.alive && u.team === PLAYER_TEAM) u.selected = true;
     }
     refreshSelectionRings();
     soundManager.playUI('selectUnit');
   };
 
   const selectArmy = () => {
-    const soldiers = units.filter((u) => u.alive && u.team === 'blue' && u.unitType !== 'worker');
+    const soldiers = units.filter((u) => u.alive && u.team === PLAYER_TEAM && u.unitType !== 'worker');
     if (soldiers.length === 0) return;
     for (const u of units) {
-      if (u.team === 'blue') u.selected = u.alive && u.unitType !== 'worker';
+      if (u.team === PLAYER_TEAM) u.selected = u.alive && u.unitType !== 'worker';
     }
     refreshSelectionRings();
     soundManager.playUI('selectUnit');
@@ -57,7 +58,7 @@ export function createUnitSelection(world: UnitWorld) {
   const clearSelection = () => {
     let changed = false;
     for (const u of units) {
-      if (u.team === 'blue' && u.selected) {
+      if (u.team === PLAYER_TEAM && u.selected) {
         u.selected = false;
         changed = true;
       }
@@ -67,7 +68,7 @@ export function createUnitSelection(world: UnitWorld) {
 
   const selectOnly = (unit: GameUnit | null) => {
     for (const u of units) {
-      if (u.team === 'blue') u.selected = u === unit;
+      if (u.team === PLAYER_TEAM) u.selected = u === unit;
     }
     refreshSelectionRings();
   };
@@ -76,7 +77,7 @@ export function createUnitSelection(world: UnitWorld) {
     let clickedUnit: GameUnit | null = null;
     let bestDist = 2.05 * world.scaleMultiplier;
     for (const u of units) {
-      if (!u.alive || u.team !== 'blue') continue;
+      if (!u.alive || u.team !== PLAYER_TEAM) continue;
       const d = Math.hypot(u.pos.x - x, u.pos.z - z);
       if (d < bestDist) {
         bestDist = d;
@@ -89,7 +90,7 @@ export function createUnitSelection(world: UnitWorld) {
       clickedUnit.selected = !clickedUnit.selected;
     } else {
       for (const u of units) {
-        if (u.team === 'blue') u.selected = u === clickedUnit;
+        if (u.team === PLAYER_TEAM) u.selected = u === clickedUnit;
       }
     }
     refreshSelectionRings();
@@ -109,7 +110,7 @@ export function createUnitSelection(world: UnitWorld) {
   ): number => {
     const inside: GameUnit[] = [];
     for (const u of units) {
-      if (!u.alive || u.team !== 'blue') continue;
+      if (!u.alive || u.team !== PLAYER_TEAM) continue;
       tmpProj.set(u.pos.x, u.pos.y + 1.1, u.pos.z).project(camera);
       if (tmpProj.z > 1) continue;
       const sx = (tmpProj.x * 0.5 + 0.5) * viewportW;
@@ -120,7 +121,7 @@ export function createUnitSelection(world: UnitWorld) {
     }
     const insideSet = new Set(inside);
     for (const u of units) {
-      if (u.team === 'blue') u.selected = insideSet.has(u);
+      if (u.team === PLAYER_TEAM) u.selected = insideSet.has(u);
     }
     refreshSelectionRings();
     if (inside.length > 0) soundManager.playUI('selectUnit');
@@ -129,7 +130,7 @@ export function createUnitSelection(world: UnitWorld) {
 
   return {
     refreshSelectionRings,
-    getSelectedBlueUnits,
+    getSelectedUnits,
     selectAll,
     selectArmy,
     clearSelection,

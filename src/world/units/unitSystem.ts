@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { EnemyBuilding } from '../enemyBuildings';
 import { WATER_Y } from '../mapData';
+import { PLAYER_TEAM, TEAMS } from '../teams';
 import { loadCharacterAssets } from './assets';
 import { createUnitBehavior } from './behavior';
 import { createCollisionSolver } from './collisions';
@@ -11,11 +12,11 @@ import { createUnitGathering } from './gathering';
 import { createUnitHealing } from './healing';
 import { createUnitMovement } from './movement';
 import { createUnitSelection } from './selection';
-import type { FowQuery, HpBarDescriptor, UnitSystem, UnitType } from './types';
+import type { FowQuery, HpBarDescriptor, UnitSystem, UnitTeam, UnitType } from './types';
 import { createUnitFactory } from './unitFactory';
 import { BASE_UNIT_SCALE, createUnitWorld, type UnitSystemDeps } from './world';
 
-/** All workers and soldiers of both teams. The modules in this folder each own one part of their behaviour. */
+/** All workers and soldiers of all teams. The modules in this folder each own one part of their behaviour. */
 export async function buildUnitSystem(deps: UnitSystemDeps): Promise<UnitSystem> {
   const { bases, enemyBuildings, map, nav, sharedUniforms } = deps;
   const assets = await loadCharacterAssets();
@@ -41,18 +42,17 @@ export async function buildUnitSystem(deps: UnitSystemDeps): Promise<UnitSystem>
   const { clearUnitTargets, orderMove } = movement;
   const { assignInitialRoles } = gathering;
 
-  // Spawn Blue Workers + Red Enemy Defenders
-  for (const sp of map.workerSpawns) {
-    createUnitInstance('worker', sp.x, sp.z, sp.yaw, 'blue', sp.role ?? 'wood');
-  }
-  for (const esp of map.enemyUnitSpawns) {
-    createUnitInstance(esp.unitType, esp.x, esp.z, esp.yaw, 'red', 'wood', true);
-  }
-  if (bases.red) {
-    for (const sp of map.enemyWorkerSpawns) {
-      createUnitInstance('worker', sp.x, sp.z, sp.yaw, 'red', sp.role ?? 'wood');
+  const spawnWorkers = (team: UnitTeam) => {
+    if (!bases.has(team)) return;
+    for (const sp of map.workerSpawns) {
+      if (sp.team === team) createUnitInstance('worker', sp.x, sp.z, sp.yaw, team, sp.role ?? 'wood');
     }
+  };
+  spawnWorkers(PLAYER_TEAM);
+  for (const sp of map.garrisonSpawns) {
+    createUnitInstance(sp.unitType, sp.x, sp.z, sp.yaw, sp.team, 'wood', true);
   }
+  for (const team of TEAMS) if (team !== PLAYER_TEAM) spawnWorkers(team);
 
   /** Rows in front of the building, nearest first and from the middle outwards. */
   const findAssemblySpot = (b: EnemyBuilding, doorDist: number) => {
@@ -91,7 +91,7 @@ export async function buildUnitSystem(deps: UnitSystemDeps): Promise<UnitSystem>
     for (const u of units) {
       if (!u.alive) continue;
       clearUnitTargets(u);
-      u.selected = u.team === 'blue' && u.unitType === 'worker';
+      u.selected = u.team === PLAYER_TEAM && u.unitType === 'worker';
       u.pos.copy(u.startPos);
       u.moveTarget.copy(u.startPos);
       u.pathQueue = [];
@@ -113,15 +113,15 @@ export async function buildUnitSystem(deps: UnitSystemDeps): Promise<UnitSystem>
   return {
     group,
     getPositions() {
-      return units.filter((u) => u.alive && u.team === 'blue').map((u) => u.pos);
+      return units.filter((u) => u.alive && u.team === PLAYER_TEAM).map((u) => u.pos);
     },
     getUnitCount() {
-      return units.filter((u) => u.alive && u.team === 'blue').length;
+      return units.filter((u) => u.alive && u.team === PLAYER_TEAM).length;
     },
     getArmyCount() {
-      return units.filter((u) => u.alive && u.team === 'blue' && u.unitType !== 'worker').length;
+      return units.filter((u) => u.alive && u.team === PLAYER_TEAM && u.unitType !== 'worker').length;
     },
-    getFoodUsed(team = 'blue') {
+    getFoodUsed(team = PLAYER_TEAM) {
       let total = 0;
       for (const u of units) {
         if (u.alive && u.team === team) total += u.foodCost;
@@ -129,15 +129,15 @@ export async function buildUnitSystem(deps: UnitSystemDeps): Promise<UnitSystem>
       return total;
     },
     getSelectedCount() {
-      return units.filter((u) => u.alive && u.team === 'blue' && u.selected).length;
+      return units.filter((u) => u.alive && u.team === PLAYER_TEAM && u.selected).length;
     },
     getPrimaryPosition() {
-      const sel = units.find((u) => u.alive && u.team === 'blue' && u.selected);
-      return (sel ?? units.find((u) => u.alive && u.team === 'blue'))?.pos ?? bases.blue.keepDropoffPos;
+      const sel = units.find((u) => u.alive && u.team === PLAYER_TEAM && u.selected);
+      return (sel ?? units.find((u) => u.alive && u.team === PLAYER_TEAM))?.pos ?? baseOf(PLAYER_TEAM).keepDropoffPos;
     },
     getPrimaryYaw() {
-      const sel = units.find((u) => u.alive && u.team === 'blue' && u.selected);
-      return (sel ?? units.find((u) => u.alive && u.team === 'blue'))?.yaw ?? 0;
+      const sel = units.find((u) => u.alive && u.team === PLAYER_TEAM && u.selected);
+      return (sel ?? units.find((u) => u.alive && u.team === PLAYER_TEAM))?.yaw ?? 0;
     },
     getMode: commands.getMode,
     setMode: commands.setMode,
@@ -161,10 +161,10 @@ export async function buildUnitSystem(deps: UnitSystemDeps): Promise<UnitSystem>
       const bars: HpBarDescriptor[] = [];
       for (const u of units) {
         if (!u.alive) continue;
-        if (u.team === 'red' && fowQuery && fowQuery(u.pos.x, u.pos.z).visible < 0.35) continue;
+        if (u.team !== PLAYER_TEAM && fowQuery && fowQuery(u.pos.x, u.pos.z).visible < 0.35) continue;
         const show =
           u.hp < u.maxHp ||
-          u.team === 'red' ||
+          u.team !== PLAYER_TEAM ||
           u.task === 'attack_unit' ||
           u.task === 'attack_building';
         if (!show) continue;
@@ -175,7 +175,7 @@ export async function buildUnitSystem(deps: UnitSystemDeps): Promise<UnitSystem>
           z: u.pos.z,
           hp: u.hp,
           maxHp: u.maxHp,
-          isEnemy: u.team === 'red',
+          isEnemy: u.team !== PLAYER_TEAM,
           isBuilding: false,
         });
       }
@@ -190,7 +190,7 @@ export async function buildUnitSystem(deps: UnitSystemDeps): Promise<UnitSystem>
             z: b.z,
             hp: b.hp,
             maxHp: b.maxHp,
-            isEnemy: b.team === 'red',
+            isEnemy: b.team !== PLAYER_TEAM,
             isBuilding: true,
           });
         }
@@ -199,6 +199,9 @@ export async function buildUnitSystem(deps: UnitSystemDeps): Promise<UnitSystem>
     },
     getTeamUnits(team) {
       return units.filter((u) => u.alive && u.team === team);
+    },
+    getFoes(team) {
+      return units.filter((u) => u.alive && u.team !== team);
     },
     orderMove: movement.orderMove,
     orderAttackUnit: combat.assignUnitAttackUnit,
@@ -259,7 +262,7 @@ export async function buildUnitSystem(deps: UnitSystemDeps): Promise<UnitSystem>
 
           // Cull off-screen units (saves 7-9 skinned-mesh draw calls + shadow passes per off-screen unit!)
           let visible = true;
-          if (u.team === 'red' && fowQuery && fowQuery(u.pos.x, u.pos.z).visible <= 0.35) {
+          if (u.team !== PLAYER_TEAM && fowQuery && fowQuery(u.pos.x, u.pos.z).visible <= 0.35) {
             visible = false;
           } else if (camera) {
             cullSphere.center.copy(u.pos);
@@ -281,7 +284,7 @@ export async function buildUnitSystem(deps: UnitSystemDeps): Promise<UnitSystem>
             u.selectionRing.scale.setScalar(
               world.scaleMultiplier * (1.0 + Math.sin(elapsed * 4.5 + i) * 0.045)
             );
-            u.visionRing.visible = u.team === 'blue' && showHalo;
+            u.visionRing.visible = u.team === PLAYER_TEAM && showHalo;
           }
         }
 

@@ -2,22 +2,23 @@ import * as THREE from 'three';
 import * as SkeletonUtils from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { enhanceStylizedMaterial } from '../assets';
 import { WATER_Y } from '../mapData';
+import { PLAYER_TEAM, TEAM_INFO } from '../teams';
 import { createStylizedHammer, createStylizedPickaxe } from './assets';
 import { UNIT_COSTS, type AnimKey, type GameUnit, type ResourceKind, type UnitTeam, type UnitType } from './types';
 import { BASE_UNIT_SCALE, type UnitWorld } from './world';
 
 export type UnitFactory = ReturnType<typeof createUnitFactory>;
 
-export type FactionColor = 'blue' | 'red' | 'yellow' | 'green';
-
 // KayKit's 4 official faction gradients (top highlight -> vivid midtone -> deep shadow),
 // matching the medieval blue/red/yellow/green building banners & roofs!
-const FACTION_PALETTES: Record<FactionColor, [string, string, string]> = {
+const FACTION_PALETTES: Record<UnitTeam, [string, string, string]> = {
   blue: ['#38b6ff', '#1e7be8', '#142f80'],
   red: ['#ff5c6c', '#dc2230', '#6d0c24'],
   yellow: ['#ffe666', '#ebb01e', '#8c520a'],
   green: ['#5ee06a', '#24a342', '#0f4f22'],
 };
+
+const RIM_COLORS: Record<UnitTeam, string> = { blue: '#8cd4ff', red: '#ff9898', yellow: '#ffe680', green: '#86f09c' };
 
 // Exact 8×4 UV palette cells in KayKit Adventurers character textures that belong to team clothing/gear
 // (leaving skin, hair, fur, steel armor, cream tunic & boots 100% untouched!)
@@ -57,17 +58,18 @@ const CLOTHING_SWATCHES: Record<UnitType, SwatchRect[]> = {
   ],
 };
 
-const UNIT_STATS: Record<UnitType, { maxHp: Record<UnitTeam, number>; damage: Record<UnitTeam, number>; range: number; interval: number }> = {
-  worker: { maxHp: { blue: 80, red: 80 }, damage: { blue: 10, red: 10 }, range: 2.6, interval: 0.95 },
-  knight: { maxHp: { blue: 180, red: 170 }, damage: { blue: 24, red: 22 }, range: 2.6, interval: 0.95 },
-  archer: { maxHp: { blue: 100, red: 105 }, damage: { blue: 16, red: 16 }, range: 16.5, interval: 1.15 },
-  priest: { maxHp: { blue: 70, red: 70 }, damage: { blue: 0, red: 0 }, range: 7, interval: 1 }, // Range and pace of healing
+type Side = 'player' | 'computer';
+const UNIT_STATS: Record<UnitType, { maxHp: Record<Side, number>; damage: Record<Side, number>; range: number; interval: number }> = {
+  worker: { maxHp: { player: 80, computer: 80 }, damage: { player: 10, computer: 10 }, range: 2.6, interval: 0.95 },
+  knight: { maxHp: { player: 180, computer: 170 }, damage: { player: 24, computer: 22 }, range: 2.6, interval: 0.95 },
+  archer: { maxHp: { player: 100, computer: 105 }, damage: { player: 16, computer: 16 }, range: 16.5, interval: 1.15 },
+  priest: { maxHp: { player: 70, computer: 70 }, damage: { player: 0, computer: 0 }, range: 7, interval: 1 }, // Range and pace of healing
 };
 
 function createTeamSwappedTexture(
   origTex: THREE.Texture,
   unitType: UnitType,
-  faction: FactionColor
+  faction: UnitTeam
 ): THREE.CanvasTexture | null {
   const img = origTex.image as HTMLImageElement | ImageBitmap | HTMLCanvasElement | undefined;
   if (!img || !('width' in img) || !img.width || !img.height) return null;
@@ -120,7 +122,7 @@ export function createUnitFactory(world: UnitWorld) {
   const enhanceHierarchy = (
     root: THREE.Object3D,
     tintHex?: string,
-    teamSwap?: { unitType: UnitType; faction: FactionColor }
+    teamSwap?: { unitType: UnitType; faction: UnitTeam }
   ) => {
     const cacheKey = teamSwap
       ? `team:${teamSwap.unitType}:${teamSwap.faction}:${tintHex ?? ''}`
@@ -141,15 +143,7 @@ export function createUnitFactory(world: UnitWorld) {
           if (!enhanced) {
             const isKnight = teamSwap?.unitType === 'knight';
             const rimColor = teamSwap
-              ? new THREE.Color(
-                  teamSwap.faction === 'red'
-                    ? '#ff9898'
-                    : teamSwap.faction === 'yellow'
-                      ? '#ffe680'
-                      : teamSwap.faction === 'green'
-                        ? '#86f09c'
-                        : '#8cd4ff'
-                )
+              ? new THREE.Color(RIM_COLORS[teamSwap.faction])
               : undefined;
             const mat = enhanceStylizedMaterial(stdOrig, sharedUniforms, {
               roughness: isKnight ? 0.44 : tintHex ? 0.56 : 0.60,
@@ -257,7 +251,7 @@ export function createUnitFactory(world: UnitWorld) {
     x: number,
     z: number,
     yaw: number,
-    team: UnitTeam = 'blue',
+    team: UnitTeam = PLAYER_TEAM,
     initialRole: ResourceKind = 'wood',
     garrison = false
   ): GameUnit => {
@@ -353,9 +347,9 @@ export function createUnitFactory(world: UnitWorld) {
     }
 
     const selectionRingMat = new THREE.MeshBasicMaterial({
-      color: new THREE.Color(team === 'red' ? '#ef4444' : '#47c8ff'),
+      color: new THREE.Color(TEAM_INFO[team].color),
       transparent: true,
-      opacity: team === 'red' ? 0.72 : 0.9,
+      opacity: team === PLAYER_TEAM ? 0.9 : 0.72,
       side: THREE.DoubleSide,
       depthWrite: false,
       toneMapped: false,
@@ -368,7 +362,7 @@ export function createUnitFactory(world: UnitWorld) {
     const visionRing = new THREE.Mesh(haloGeom, haloMat);
     visionRing.rotation.x = -Math.PI / 2;
     visionRing.position.y = 0.07;
-    visionRing.visible = team === 'blue';
+    visionRing.visible = team === PLAYER_TEAM;
     unitRoot.add(visionRing);
 
     const mixer = new THREE.AnimationMixer(charClone);
@@ -410,6 +404,7 @@ export function createUnitFactory(world: UnitWorld) {
     unitRoot.rotation.y = yaw;
 
     const stats = UNIT_STATS[unitType];
+    const side = team === PLAYER_TEAM ? 'player' : 'computer';
 
     const unit: GameUnit = {
       id,
@@ -417,9 +412,9 @@ export function createUnitFactory(world: UnitWorld) {
       garrison,
       unitType,
       foodCost: garrison ? 0 : UNIT_COSTS[unitType].food,
-      hp: stats.maxHp[team],
-      maxHp: stats.maxHp[team],
-      attackDamage: stats.damage[team],
+      hp: stats.maxHp[side],
+      maxHp: stats.maxHp[side],
+      attackDamage: stats.damage[side],
       attackRange: stats.range,
       attackInterval: stats.interval,
       attackCooldown: 0.25,
@@ -427,7 +422,7 @@ export function createUnitFactory(world: UnitWorld) {
       deathTimer: 0,
       hitFlashTimer: 0,
       initialRole,
-      selected: team === 'blue' && unitType === 'worker',
+      selected: team === PLAYER_TEAM && unitType === 'worker',
       root: unitRoot,
       charObj: charClone,
       axeObj,

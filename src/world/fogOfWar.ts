@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { WATER_Y } from './mapData';
 import { FOW_GRID_SIZE } from './tslShaders';
+import { PLAYER_TEAM } from './teams';
 import type { WorldMapData } from './worldMap';
 
 export interface VisionSource {
@@ -52,7 +53,8 @@ export function buildFogOfWarSystem(
   const texData = sharedTexture.image.data as Uint8Array;
 
   const staticSources: VisionSource[] = map.staticVisionSources.map((s) => ({ ...s }));
-  let dynamicPositions: { x: number; z: number }[] = map.workerSpawns.map((w) => ({ x: w.x, z: w.z }));
+  const startPositions = map.workerSpawns.filter((w) => w.team === PLAYER_TEAM).map((w) => ({ x: w.x, z: w.z }));
+  let dynamicPositions: { x: number; z: number }[] = startPositions;
   const UNIT_VISION_RADIUS = 15.5;
   let stampAccum = 0;
 
@@ -129,7 +131,7 @@ export function buildFogOfWarSystem(
     currentExplored.fill(0);
     targetVisible.fill(0);
     currentVisible.fill(0);
-    dynamicPositions = map.workerSpawns.map((w) => ({ x: w.x, z: w.z }));
+    dynamicPositions = startPositions;
     stampSources(true);
   };
 

@@ -2,12 +2,14 @@ import type * as THREE from 'three';
 import type { ConstructionSite, ConstructionSystem } from '../construction';
 import type { GoldMineNode, StoneQuarryNode } from '../economyNodes';
 import type { EnemyBuilding } from '../enemyBuildings';
+import type { UnitTeam } from '../teams';
 import type { GroundLog, HarvestableTree } from '../treeManager';
+
+export type { UnitTeam };
 
 export type ResourceKind = 'wood' | 'stone' | 'gold';
 export type WorkerCommandMode = 'idle' | 'wood' | 'stone' | 'gold';
 export type UnitType = 'worker' | 'knight' | 'archer' | 'priest';
-export type UnitTeam = 'blue' | 'red';
 
 export const UNIT_COSTS: Record<
   UnitType,
@@ -21,12 +23,16 @@ export const UNIT_COSTS: Record<
 
 export const STARTING_RESOURCES: Record<ResourceKind, number> = { wood: 100, stone: 50, gold: 250 };
 
-/** What a team's units need to know about their own base. */
-export interface TeamBase {
-  construction: ConstructionSystem;
+/** Where a team starts on the map. */
+export interface StartingBase {
   lumberDropoffPos: THREE.Vector3;
   keepDropoffPos: THREE.Vector3;
-  lumberMill?: EnemyBuilding;
+  lumberMill?: EnemyBuilding; // Set where the starter lumber mill can be destroyed
+}
+
+/** What a team's units need to know about their own base. */
+export interface TeamBase extends StartingBase {
+  construction: ConstructionSystem;
 }
 
 export interface HpBarDescriptor {
@@ -173,6 +179,8 @@ export interface UnitSystem {
   getHpBars: (fowQuery?: FowQuery) => HpBarDescriptor[];
   /** Living units and orders for the AI player. Garrison units are included; see `garrison`. */
   getTeamUnits: (team: UnitTeam) => GameUnit[];
+  /** Living units of everybody `team` is at war with. */
+  getFoes: (team: UnitTeam) => GameUnit[];
   orderMove: (u: GameUnit, x: number, z: number) => void;
   orderAttackUnit: (u: GameUnit, foe: GameUnit) => void;
   orderBuild: (u: GameUnit, site: ConstructionSite) => boolean;

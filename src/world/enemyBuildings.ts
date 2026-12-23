@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { AssetBank } from './assets';
-import type { UnitTeam, UnitType } from './units/types';
+import { PLAYER_TEAM, type UnitTeam } from './teams';
+import type { UnitType } from './units/types';
 
 /** Any destructible building. Both teams' buildings live in the same manager; check `team`. */
 export interface EnemyBuilding {
@@ -31,7 +32,7 @@ export interface EnemyBuildingsManager {
   group: THREE.Group;
   buildings: EnemyBuilding[];
   registerBuilding: (params: {
-    team?: UnitTeam;
+    team: UnitTeam;
     name: string;
     x: number;
     y: number;
@@ -70,7 +71,7 @@ export function createEnemyBuildingsManager(bank: AssetBank): EnemyBuildingsMana
     registerBuilding(params) {
       const b: EnemyBuilding = {
         id: nextId++,
-        team: params.team ?? 'red',
+        team: params.team,
         name: params.name,
         x: params.x,
         y: params.y,
@@ -152,7 +153,7 @@ export function createEnemyBuildingsManager(bank: AssetBank): EnemyBuildingsMana
         if (b.towerCooldown > 0) b.towerCooldown = Math.max(0, b.towerCooldown - dt);
 
         // Keep unexplored enemy buildings hidden so their silhouette never spoils the enemy base in Fog of War!
-        if (!b.destroyed && b.team === 'red') {
+        if (!b.destroyed && b.team !== PLAYER_TEAM) {
           if (fowQuery) {
             const exp = fowQuery(b.x, b.z).explored;
             if (exp >= 0.25) {

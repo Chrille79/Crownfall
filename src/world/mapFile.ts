@@ -1,12 +1,14 @@
 import type { MapBuildingKind, MineOwner } from './gameRules';
 import { MAP_BUILDINGS, MINE_MODELS, PLAYER_MINE_VISION } from './gameRules';
 import { HEX_NEIGHBOR_DIRS, HEX_R, HexBiome, HexCell, LEVEL_TO_METERS, SQRT3, hexKey, hexToWorld } from './mapData';
-import type { UnitTeam } from './units/types';
+import { PLAYER_TEAM, TEAMS, TEAM_INFO, type UnitTeam } from './teams';
 import {
+  GarrisonSpawn,
   InitialWorkerRole,
   MapCameraPreset,
   MapVisionSource,
   MinimapLandmark,
+  WorkerSpawn,
   WorldMapData,
   createHexGridQueries,
 } from './worldMap';
@@ -57,7 +59,7 @@ export interface MapFile {
   stones: { x: number; z: number; size: number; yaw: number }[];
   units: (
     | { team: UnitTeam; type: 'worker'; x: number; z: number; yaw: number; role?: InitialWorkerRole }
-    | { team: 'red'; type: 'knight' | 'archer'; x: number; z: number; yaw: number }
+    | { team: UnitTeam; type: 'knight' | 'archer'; x: number; z: number; yaw: number }
   )[];
   /** [x, z, size] */
   trees: { oak: [number, number, number][]; pine: [number, number, number][] };
@@ -122,9 +124,10 @@ export function parseMapFile(data: unknown): MapFile {
   }
   for (const b of file.buildings) if (!MAP_BUILDINGS[b.kind]) fail(`unknown building "${b.kind}"`);
   for (const m of file.goldMines) if (!MINE_MODELS[m.owner]) fail(`unknown mine owner "${m.owner}"`);
-  for (const team of ['blue', 'red'] as const) {
+  for (const { team } of [...file.buildings, ...file.units]) if (!TEAMS.includes(team)) fail(`unknown team "${team}"`);
+  for (const team of TEAMS) {
     const count = (kind: MapBuildingKind) => file.buildings.filter((b) => b.team === team && b.kind === kind).length;
-    if (count('keep') > 1 || (team === 'blue' && count('keep') === 0)) fail(`${team} needs exactly one keep`);
+    if (count('keep') > 1 || (team === PLAYER_TEAM && count('keep') === 0)) fail(`${team} needs exactly one keep`);
     if (count('lumbermill') > 1) fail(`${team} can start with only one lumber mill`);
   }
   return file;
@@ -256,34 +259,37 @@ export function createMapFromFile(file: MapFile): WorldMapData {
     staticVisionSources.push({ x, z, y: getHeight(x, z) + vision.height, radius: vision.radius });
   for (const b of file.buildings) {
     const { vision } = MAP_BUILDINGS[b.kind];
-    if (b.team === 'blue' && vision) addVision(b.x, b.z, vision);
+    if (b.team === PLAYER_TEAM && vision) addVision(b.x, b.z, vision);
   }
-  for (const m of file.goldMines) if (m.owner === 'blue') addVision(m.x, m.z, PLAYER_MINE_VISION);
+  for (const m of file.goldMines) if (m.owner === PLAYER_TEAM) addVision(m.x, m.z, PLAYER_MINE_VISION);
 
   const minimapLandmarks: MinimapLandmark[] = [
     ...file.buildings
       .filter((b) => b.kind === 'keep')
-      .map(({ x, z, team }): MinimapLandmark =>
-        team === 'blue'
-          ? { x, z, color: '#38bdf8', size: 8, shape: 'square' }
-          : { x, z, color: '#f87171', size: 8, shape: 'square', requiresExplored: true }
-      ),
+      .map(({ x, z, team }): MinimapLandmark => ({
+        x,
+        z,
+        color: TEAM_INFO[team].landmarkColor,
+        size: 8,
+        shape: 'square',
+        requiresExplored: team !== PLAYER_TEAM,
+      })),
     ...file.goldMines.map(({ x, z, owner }): MinimapLandmark => ({
       x,
       z,
       color: '#facc15',
       size: 6,
       shape: 'diamond',
-      ...(owner === 'blue' ? {} : { requiresExplored: true }),
+      requiresExplored: owner !== PLAYER_TEAM,
     })),
   ];
 
-  const workersOf = (team: UnitTeam) =>
-    file.units.flatMap(({ team: t, ...u }) => {
-      if (t !== team || u.type !== 'worker') return [];
-      const { type: _type, ...spawn } = u;
-      return [spawn];
-    });
+  const workerSpawns: WorkerSpawn[] = [];
+  const garrisonSpawns: GarrisonSpawn[] = [];
+  for (const u of file.units) {
+    if (u.type === 'worker') workerSpawns.push(u);
+    else garrisonSpawns.push({ ...u, unitType: u.type });
+  }
 
   return {
     id: file.id,
@@ -301,9 +307,8 @@ export function createMapFromFile(file: MapFile): WorldMapData {
     cameraPresets: file.cameras,
     defaultCameraId: file.cameras[0].id,
     staticVisionSources,
-    workerSpawns: workersOf('blue'),
-    enemyWorkerSpawns: workersOf('red'),
-    enemyUnitSpawns: file.units.flatMap(({ type, x, z, yaw }) => (type === 'worker' ? [] : [{ x, z, yaw, unitType: type }])),
+    workerSpawns,
+    garrisonSpawns,
     minimapLandmarks,
     shadowExtent: Math.round(file.size * 0.58),
     maxCameraDist: Math.round(file.size * 0.66),

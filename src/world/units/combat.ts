@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { soundManager } from '../../audio/soundManager';
 import type { EnemyBuilding } from '../enemyBuildings';
+import { PLAYER_TEAM } from '../teams';
 import type { UnitEffects } from './effects';
 import type { UnitMovement } from './movement';
 import type { UnitSelection } from './selection';
@@ -38,7 +39,7 @@ export function createUnitCombat(
   // Shared tapered glowing arrow-trail streak geometry & team-tinted additive materials
   const trailGeom = new THREE.CylinderGeometry(0.022, 0.082, 0.72, 5);
   trailGeom.rotateX(Math.PI / 2);
-  const trailMatBlue = new THREE.MeshBasicMaterial({
+  const trailMatOwn = new THREE.MeshBasicMaterial({
     color: new THREE.Color('#fff2b8'),
     transparent: true,
     opacity: 0.72,
@@ -46,7 +47,7 @@ export function createUnitCombat(
     depthWrite: false,
     toneMapped: false,
   });
-  const trailMatRed = new THREE.MeshBasicMaterial({
+  const trailMatFoe = new THREE.MeshBasicMaterial({
     color: new THREE.Color('#ff9b42'),
     transparent: true,
     opacity: 0.74,
@@ -71,7 +72,7 @@ export function createUnitCombat(
     arrowMesh.position.copy(from);
     group.add(arrowMesh);
 
-    const trailMat = attackerTeam === 'blue' ? trailMatBlue : trailMatRed;
+    const trailMat = attackerTeam === PLAYER_TEAM ? trailMatOwn : trailMatFoe;
     const trailMeshes: THREE.Mesh[] = [];
     const trailScales = [1.0, 0.72, 0.44];
     for (let k = 0; k < trailScales.length; k++) {
@@ -101,7 +102,7 @@ export function createUnitCombat(
     });
   };
 
-  const applyDamageToUnit = (target: GameUnit, damage: number, source: 'melee' | 'arrow' = 'melee') => {
+  const applyDamageToUnit = (target: GameUnit, damage: number, by: UnitTeam, source: 'melee' | 'arrow' = 'melee') => {
     if (!target.alive) return;
     onAttacked?.(target.team, target.pos.x, target.pos.z);
     target.hp = Math.max(0, target.hp - damage);
@@ -130,12 +131,12 @@ export function createUnitCombat(
       switchUnitAnim(target, 'death');
       soundManager.playAt('unitDeath', target.pos.x, target.pos.z);
 
-      onUnitKilled?.(target.team, 25, new THREE.Vector3(target.pos.x, target.pos.y + 2.8, target.pos.z));
+      onUnitKilled?.(target.team, 25, new THREE.Vector3(target.pos.x, target.pos.y + 2.8, target.pos.z), by);
       refreshSelectionRings();
     }
   };
 
-  const applyDamageToBuilding = (b: EnemyBuilding, damage: number, source: 'melee' | 'arrow' = 'melee') => {
+  const applyDamageToBuilding = (b: EnemyBuilding, damage: number, by: UnitTeam, source: 'melee' | 'arrow' = 'melee') => {
     if (b.destroyed) return;
     onAttacked?.(b.team, b.x, b.z);
     const res = enemyBuildings.damageBuilding(b, damage);
@@ -162,7 +163,7 @@ export function createUnitCombat(
     if (res.destroyedNow) {
       soundManager.playAt('buildingDestroyed', b.x, b.z);
       window.setTimeout(() => soundManager.playAt('treeCreak', b.x, b.z, 0.9), 180);
-      onBuildingDestroyed?.(b);
+      onBuildingDestroyed?.(b, by);
     } else {
       soundManager.playAt(source === 'arrow' ? 'arrowHit' : 'siegeHit', b.x, b.z);
     }
@@ -260,7 +261,7 @@ export function createUnitCombat(
 
   /** Idle soldiers pick a fight with whatever hostile comes close. */
   const lookForFight = (u: GameUnit) => {
-    const aggroRange = u.team === 'red' ? 16.5 : 15.0;
+    const aggroRange = u.team !== PLAYER_TEAM ? 16.5 : 15.0;
     const nearEnemy = findFoeToEngage(u, aggroRange);
     if (nearEnemy) {
       assignUnitAttackUnit(u, nearEnemy);
@@ -302,9 +303,9 @@ export function createUnitCombat(
             } else {
               soundManager.playAt('meleeSwing', u.pos.x, u.pos.z);
               if (u.root.visible) {
-                spawnSlashArc(u.pos.x, u.pos.y, u.pos.z, u.yaw, u.team === 'blue' ? '#e6f6ff' : '#ffd4a3');
+                spawnSlashArc(u.pos.x, u.pos.y, u.pos.z, u.yaw, u.team === PLAYER_TEAM ? '#e6f6ff' : '#ffd4a3');
               }
-              applyDamageToUnit(foe, u.attackDamage, 'melee');
+              applyDamageToUnit(foe, u.attackDamage, u.team, 'melee');
             }
           }
         }
@@ -341,9 +342,9 @@ export function createUnitCombat(
             } else {
               soundManager.playAt('meleeSwing', u.pos.x, u.pos.z);
               if (u.root.visible) {
-                spawnSlashArc(u.pos.x, u.pos.y, u.pos.z, u.yaw, u.team === 'blue' ? '#e6f6ff' : '#ffd4a3');
+                spawnSlashArc(u.pos.x, u.pos.y, u.pos.z, u.yaw, u.team === PLAYER_TEAM ? '#e6f6ff' : '#ffd4a3');
               }
-              applyDamageToBuilding(b, u.attackDamage, 'melee');
+              applyDamageToBuilding(b, u.attackDamage, u.team, 'melee');
             }
           }
         }
@@ -410,9 +411,9 @@ export function createUnitCombat(
         for (let k = 0; k < a.trailMeshes.length; k++) group.remove(a.trailMeshes[k]);
         arrows.splice(i, 1);
         if (a.targetUnit && a.targetUnit.alive) {
-          applyDamageToUnit(a.targetUnit, a.damage, 'arrow');
+          applyDamageToUnit(a.targetUnit, a.damage, a.attackerTeam, 'arrow');
         } else if (a.targetBuilding && !a.targetBuilding.destroyed) {
-          applyDamageToBuilding(a.targetBuilding, a.damage, 'arrow');
+          applyDamageToBuilding(a.targetBuilding, a.damage, a.attackerTeam, 'arrow');
         } else {
           soundManager.playAt('arrowHit', a.end.x, a.end.z, 0.7);
         }

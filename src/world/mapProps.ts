@@ -1,5 +1,6 @@
 import * as THREE from 'three/webgpu';
 import { AssetBank, enhanceStylizedMaterial } from './assets';
+import { BUILDING_BLUEPRINTS } from './construction';
 import { createEconomyNodesManager } from './economyNodes';
 import { EnemyBuilding, createEnemyBuildingsManager } from './enemyBuildings';
 import {
@@ -9,28 +10,27 @@ import {
   MINE_MODELS,
   STARTING_FOOD_CAPACITY,
   STONE_PER_DEPOSIT,
+  mapBuildingName,
 } from './gameRules';
 import { createRng } from './mapData';
 import { addMapDecor, buildTrees, TreeInstance } from './mapDecor';
 import type { MapFile } from './mapFile';
 import type { AnimatedPart, BuildBlocker, TorchAnchor, WorldPropsResult } from './propsAndBuildings';
+import { TEAMS, type UnitTeam, teamAsset } from './teams';
 import type { SharedWorldUniforms } from './terrain';
 import { createInteractiveTreeManager } from './treeManager';
 import { StaticCollider, WorldMapData, computeBuildingColliderRadius } from './worldMap';
-import type { UnitTeam } from './units/types';
 
-/** Models any map file may need, besides the ones it lists under `props`. */
-export const MAP_FILE_ASSETS: string[] = [
-  ...Object.values(MAP_BUILDINGS).flatMap(({ asset }) => [
-    asset.replaceAll('{team}', 'blue'),
-    asset.replaceAll('{team}', 'red'),
-  ]),
-  ...Object.values(MINE_MODELS).map((m) => m.asset),
-  // Built by the AI player
-  'buildings/red/building_barracks_red.gltf',
-  'buildings/red/building_archeryrange_red.gltf',
-  'buildings/red/building_church_red.gltf',
+/** Everything a team can own, from the start or by building it. */
+export const teamModels = (team: UnitTeam): string[] => [
+  ...[...Object.values(MAP_BUILDINGS), ...Object.values(BUILDING_BLUEPRINTS)].map((b) => teamAsset(b.asset, team)),
+  MINE_MODELS[team].asset,
 ];
+
+export function modelsInMapFile(file: MapFile): string[] {
+  const teams = TEAMS.filter((t) => file.buildings.some((b) => b.team === t) || file.goldMines.some((m) => m.owner === t));
+  return [...teams.flatMap(teamModels), MINE_MODELS.neutral.asset, ...file.props.map((p) => p.model)];
+}
 
 /** Puts everything in a map file on the ground, for any map. */
 export function buildMapProps(
@@ -86,10 +86,10 @@ export function buildMapProps(
   for (const { kind, team, x, z, yaw, dropoff } of file.buildings) {
     const rules = MAP_BUILDINGS[kind];
     const stats = BUILDING_STATS[kind];
-    const { obj, y } = placeModel(rules.asset.replaceAll('{team}', team), x, z, rules.scale, yaw, rules.clearance);
+    const { obj, y } = placeModel(teamAsset(rules.asset, team), x, z, rules.scale, yaw, rules.clearance);
     const building = enemyBuildings.registerBuilding({
       team,
-      name: rules.names[team],
+      name: mapBuildingName(kind, team),
       x,
       y,
       z,
@@ -183,8 +183,13 @@ export function buildMapProps(
   group.add(mountainPinesGroup);
   addMapDecor(bank, map, file, sharedUniforms, clearings, group, mountainPinesGroup);
 
-  const blueKeep = keeps.blue!; // parseMapFile guarantees it
-  const redKeep = keeps.red;
+  const bases: WorldPropsResult['bases'] = {};
+  for (const team of TEAMS) {
+    const keep = keeps[team];
+    if (!keep) continue;
+    const mill = lumberMills[team];
+    bases[team] = { keepDropoffPos: keep.dropoff, lumberDropoffPos: (mill ?? keep).dropoff, lumberMill: mill?.building };
+  }
   return {
     buildBlockers,
     colliders,
@@ -198,14 +203,7 @@ export function buildMapProps(
     treeManager,
     economyNodes,
     enemyBuildings,
-    keepDropoffPos: blueKeep.dropoff,
-    lumberDropoffPos: (lumberMills.blue ?? blueKeep).dropoff,
-    lumberMill: lumberMills.blue?.building,
-    redBase: redKeep && {
-      keepDropoffPos: redKeep.dropoff,
-      lumberDropoffPos: (lumberMills.red ?? redKeep).dropoff,
-      lumberMill: lumberMills.red?.building,
-    },
+    bases,
     foodCapacity: STARTING_FOOD_CAPACITY,
   };
 }

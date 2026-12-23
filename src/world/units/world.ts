@@ -3,6 +3,7 @@ import type { AssetBank } from '../assets';
 import type { ConstructionSite } from '../construction';
 import type { EconomyNodesManager } from '../economyNodes';
 import type { EnemyBuilding, EnemyBuildingsManager } from '../enemyBuildings';
+import { PLAYER_TEAM } from '../teams';
 import type { SharedWorldUniforms } from '../terrain';
 import type { InteractiveTreeManager } from '../treeManager';
 import type { HexNavigation, StaticCollider, WorldMapData } from '../worldMap';
@@ -19,11 +20,11 @@ export interface UnitSystemDeps {
   treeManager: InteractiveTreeManager;
   economyNodes: EconomyNodesManager;
   enemyBuildings: EnemyBuildingsManager;
-  bases: { blue: TeamBase; red: TeamBase | null };
+  bases: ReadonlyMap<UnitTeam, TeamBase>; // The player always has one
   onSelectionChange?: (selectedCount: number, totalCount: number) => void;
   onDeliverResource?: (kind: ResourceKind, amount: number, worldPos: THREE.Vector3, team: UnitTeam) => void;
-  onBuildingDestroyed?: (b: EnemyBuilding) => void;
-  onUnitKilled?: (team: UnitTeam, bountyGold: number, worldPos: THREE.Vector3) => void;
+  onBuildingDestroyed?: (b: EnemyBuilding, by: UnitTeam) => void;
+  onUnitKilled?: (team: UnitTeam, bountyGold: number, worldPos: THREE.Vector3, by: UnitTeam) => void;
   onAttacked?: (team: UnitTeam, x: number, z: number) => void;
 }
 
@@ -48,8 +49,8 @@ export const DROPOFF_REACH = 5.5;
 
 export function createUnitWorld(deps: UnitSystemDeps, assets: CharacterAssets, group: THREE.Group): UnitWorld {
   const { bases } = deps;
-  const allSites = (): ConstructionSite[] =>
-    bases.red ? [...bases.blue.construction.getSites(), ...bases.red.construction.getSites()] : [...bases.blue.construction.getSites()];
+  const playerBase = bases.get(PLAYER_TEAM)!;
+  const allSites = (): ConstructionSite[] => [...bases.values()].flatMap((b) => [...b.construction.getSites()]);
 
   const world: UnitWorld = {
     ...deps,
@@ -58,7 +59,7 @@ export function createUnitWorld(deps: UnitSystemDeps, assets: CharacterAssets, g
     units: [],
     scaleMultiplier: 1.5,
     getUnitRadius: () => 0.50 * world.scaleMultiplier,
-    baseOf: (team) => bases[team] ?? bases.blue,
+    baseOf: (team) => bases.get(team) ?? playerBase,
     allSites,
   };
   return world;

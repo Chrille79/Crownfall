@@ -1,4 +1,5 @@
-import type { UnitTeam, UnitType } from './units/types';
+import { PLAYER_TEAM, TEAM_INFO, type UnitTeam } from './teams';
+import type { UnitType } from './units/types';
 
 // Balance numbers that hold on every map. Map files only say what stands where.
 
@@ -24,8 +25,10 @@ export const BUILDING_STATS: Record<
 };
 
 export interface MapBuildingRules {
-  names: Record<UnitTeam, string>;
-  asset: string; // '{team}' is replaced with the owner's colour
+  name: string;
+  ownName?: string; // What the player's own is called, if not the same
+  neuter?: boolean; // Goes with TeamInfo.neuterLabel
+  asset: string; // See teamAsset
   scale: number;
   radius: number; // Hit radius
   clearance: number; // Nothing can be built this close
@@ -35,7 +38,9 @@ export interface MapBuildingRules {
 
 export const MAP_BUILDINGS: Record<MapBuildingKind, MapBuildingRules> = {
   keep: {
-    names: { blue: 'Slottet', red: 'Rött Slott' },
+    name: 'Slott',
+    ownName: 'Slottet',
+    neuter: true,
     asset: 'buildings/{team}/building_castle_{team}.gltf',
     scale: 4.3,
     radius: 5.8,
@@ -44,7 +49,7 @@ export const MAP_BUILDINGS: Record<MapBuildingKind, MapBuildingRules> = {
     vision: { radius: 32, height: 4 },
   },
   farm: {
-    names: { blue: 'Väderkvarn', red: 'Röd Väderkvarn' },
+    name: 'Väderkvarn',
     asset: 'buildings/{team}/building_windmill_{team}.gltf',
     scale: 3.65,
     radius: 3.5,
@@ -52,7 +57,8 @@ export const MAP_BUILDINGS: Record<MapBuildingKind, MapBuildingRules> = {
     bountyGold: 35,
   },
   tower: {
-    names: { blue: 'Vakttorn', red: 'Rött Vakttorn' },
+    name: 'Vakttorn',
+    neuter: true,
     asset: 'buildings/{team}/building_tower_B_{team}.gltf',
     scale: 3.5,
     radius: 3.4,
@@ -61,7 +67,7 @@ export const MAP_BUILDINGS: Record<MapBuildingKind, MapBuildingRules> = {
     vision: { radius: 18, height: 3 },
   },
   lumbermill: {
-    names: { blue: 'Brädgård', red: 'Röd Brädgård' },
+    name: 'Brädgård',
     asset: 'buildings/{team}/building_lumbermill_{team}.gltf',
     scale: 3.65,
     radius: 3.8,
@@ -70,12 +76,22 @@ export const MAP_BUILDINGS: Record<MapBuildingKind, MapBuildingRules> = {
   },
 };
 
+export function mapBuildingName(kind: MapBuildingKind, team: UnitTeam): string {
+  const { name, ownName, neuter } = MAP_BUILDINGS[kind];
+  if (team === PLAYER_TEAM) return ownName ?? name;
+  return `${neuter ? TEAM_INFO[team].neuterLabel : TEAM_INFO[team].label} ${name}`;
+}
+
 export type MineOwner = UnitTeam | 'neutral';
+
+const baseMine = (team: UnitTeam) => ({ asset: `buildings/${team}/building_mine_${team}.gltf`, scale: 3.9, clearance: 5.8 });
 
 /** Base mines are painted in the owner's colour; the ones up for grabs are yellow and slightly larger. */
 export const MINE_MODELS: Record<MineOwner, { asset: string; scale: number; clearance: number }> = {
-  blue: { asset: 'buildings/blue/building_mine_blue.gltf', scale: 3.9, clearance: 5.8 },
-  red: { asset: 'buildings/red/building_mine_red.gltf', scale: 3.9, clearance: 5.8 },
+  blue: baseMine('blue'),
+  red: baseMine('red'),
+  green: baseMine('green'),
+  yellow: baseMine('yellow'),
   neutral: { asset: 'buildings/yellow/building_mine_yellow.gltf', scale: 4.0, clearance: 6.2 },
 };
 export const PLAYER_MINE_VISION = { radius: 18, height: 2 };

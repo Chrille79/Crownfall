@@ -1,7 +1,7 @@
 /// <reference types="vite/client" />
 import type { AssetBank } from '../world/assets';
 import { type MapFile, createMapFromFile, parseMapFile } from '../world/mapFile';
-import { buildMapProps } from '../world/mapProps';
+import { buildMapProps, modelsInMapFile } from '../world/mapProps';
 import { type WorldPropsResult, buildWorldPropsAndBuildings } from '../world/propsAndBuildings';
 import type { SharedWorldUniforms } from '../world/terrain';
 import { type WorldMapData, getDemoValleyMap } from '../world/worldMap';
@@ -19,7 +19,7 @@ function entryFromFile(file: MapFile): MapEntry {
   return {
     id: file.id,
     label: file.name,
-    models: file.props.map((p) => p.model),
+    models: modelsInMapFile(file),
     load: () => createMapFromFile(file),
     buildProps: (bank, map, uniforms) => buildMapProps(bank, map, file, uniforms),
   };

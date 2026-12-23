@@ -8,6 +8,7 @@ import {
   type UnitSystem,
   type ResourceKind,
   type TeamBase,
+  type UnitTeam,
   type UnitType,
 } from './units/types';
 import type { HexNavigation, WorldMapData } from './worldMap';
@@ -55,7 +56,21 @@ const isSoldier = (u: GameUnit) => u.unitType !== 'worker' && u.unitType !== 'pr
 
 const dist = (a: Point, b: Point) => Math.hypot(a.x - b.x, a.z - b.z);
 
+const nearest = <T,>(from: Point, list: T[], pos: (t: T) => Point, maxDist = Infinity): T | null => {
+  let best: T | null = null;
+  let bestDist = maxDist;
+  for (const item of list) {
+    const d = dist(from, pos(item));
+    if (d < bestDist) {
+      bestDist = d;
+      best = item;
+    }
+  }
+  return best;
+};
+
 export function createAiPlayer(
+  team: UnitTeam,
   map: WorldMapData,
   nav: HexNavigation,
   units: UnitSystem,
@@ -69,13 +84,13 @@ export function createAiPlayer(
   let foodCapacity = startFoodCapacity;
 
   const training = createTrainingSystem({
-    team: 'red',
+    team,
     buildings,
     units,
     resources,
     getFoodCapacity: () => foodCapacity,
   });
-  const foodUsed = () => units.getFoodUsed('red') + training.getReservedFood();
+  const foodUsed = () => units.getFoodUsed(team) + training.getReservedFood();
 
   let clock = 0;
   let thinkTimer = 0;
@@ -84,12 +99,12 @@ export function createAiPlayer(
   let wave = new Set<GameUnit>();
   let launchSize = 0;
 
-  const playerBuildings = () => buildings.buildings.filter((b) => b.team === 'blue' && !b.destroyed);
-  const playerKeep = playerBuildings().find((b) => b.isKeep);
+  const foeBuildings = () => buildings.buildings.filter((b) => b.team !== team && !b.destroyed);
 
-  // Soldiers assemble in front of the keep, on the side facing the player
+  // Soldiers assemble in front of the keep, on the side facing the closest foe
   const rally: Point = (() => {
-    const target = playerKeep ?? { x: 0, z: 0 };
+    const foeKeeps = foeBuildings().filter((b) => b.isKeep);
+    const target = nearest(keep, foeKeeps, (b) => b) ?? { x: 0, z: 0 };
     const d = dist(keep, target) || 1;
     const x = keep.x + ((target.x - keep.x) / d) * 26;
     const z = keep.z + ((target.z - keep.z) / d) * 26;
@@ -143,7 +158,7 @@ export function createAiPlayer(
   // Paths between the keep and its nearby resources must stay free of buildings
   const workRoutes = (): Point[] =>
     units
-      .getTeamUnits('red')
+      .getTeamUnits(team)
       .filter((u) => u.targetMine && dist(u.targetMine, keep) < 40)
       .map((u) => ({ x: u.targetMine!.entranceX, z: u.targetMine!.entranceZ }));
 
@@ -255,19 +270,6 @@ export function createAiPlayer(
     z: list.reduce((s, u) => s + u.pos.z, 0) / list.length,
   });
 
-  const nearest = <T,>(from: Point, list: T[], pos: (t: T) => Point, maxDist = Infinity): T | null => {
-    let best: T | null = null;
-    let bestDist = maxDist;
-    for (const item of list) {
-      const d = dist(from, pos(item));
-      if (d < bestDist) {
-        bestDist = d;
-        best = item;
-      }
-    }
-    return best;
-  };
-
   /** Attack-move in a loose ring, so that the group doesn't fight over one spot. */
   const sendTo = (group: GameUnit[], goal: Point, spread: number) => {
     group.forEach((u, i) => {
@@ -288,7 +290,7 @@ export function createAiPlayer(
   };
 
   const findThreat = (foes: GameUnit[], own: GameUnit[]): GameUnit | null => {
-    const ownBuildings = buildings.buildings.filter((b) => b.team === 'red' && !b.destroyed);
+    const ownBuildings = buildings.buildings.filter((b) => b.team === team && !b.destroyed);
     const threats = foes.filter(
       (f) =>
         ownBuildings.some((b) => dist(b, f.pos) < BASE_THREAT_RANGE) ||
@@ -298,7 +300,7 @@ export function createAiPlayer(
     return nearest(keep, soldiers.length > 0 ? soldiers : threats, (f) => f.pos);
   };
 
-  const attackTarget = (from: Point): EnemyBuilding | null => nearest(from, playerBuildings(), (b) => b);
+  const attackTarget = (from: Point): EnemyBuilding | null => nearest(from, foeBuildings(), (b) => b);
 
   const endAttack = () => {
     wave = new Set();
@@ -344,7 +346,7 @@ export function createAiPlayer(
   };
 
   const manageArmy = (army: GameUnit[], own: GameUnit[]) => {
-    const foes = units.getTeamUnits('blue');
+    const foes = units.getFoes(team);
     if (wave.size > 0) manageAttack(foes);
 
     const reserve = army.filter((u) => !wave.has(u));
@@ -401,7 +403,7 @@ export function createAiPlayer(
       if (thinkTimer > 0) return;
       thinkTimer = THINK_INTERVAL;
 
-      const own = units.getTeamUnits('red');
+      const own = units.getTeamUnits(team);
       const workers = own.filter((u) => u.unitType === 'worker');
       const army = own.filter((u) => u.unitType !== 'worker' && !u.garrison);
       const wanted = nextBuilding(workers, army.filter(isSoldier));

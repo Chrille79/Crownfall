@@ -1,7 +1,7 @@
 import { STARTING_FOOD_CAPACITY } from '../world/gameRules';
 import { type MapFile, parseMapFile } from '../world/mapFile';
 import type { WorldPropsResult } from '../world/propsAndBuildings';
-import type { UnitTeam } from '../world/units/types';
+import { PLAYER_TEAM, TEAMS, TEAM_INFO, type UnitTeam } from '../world/teams';
 import { UNIT_COSTS } from '../world/units/types';
 import { type WorldMapData, createHexNavigation } from '../world/worldMap';
 import { type Item, itemRadius } from './mapDoc';
@@ -14,7 +14,6 @@ export interface MapIssue {
 
 const HOME_RANGE = 45; // How far from the keep a base's resources should lie
 const MINE_REACH = 5.5; // Workers make do with a spot this close to the entrance, as in units/gathering.ts
-const TEAM_NAMES: Record<UnitTeam, string> = { blue: 'Blå', red: 'Röd' };
 
 /** Looks for what would spoil a match, with the same pathfinding as the game. */
 export function checkMap(file: MapFile, map: WorldMapData, props: WorldPropsResult, items: readonly Item[]): MapIssue[] {
@@ -30,15 +29,17 @@ export function checkMap(file: MapFile, map: WorldMapData, props: WorldPropsResu
 
   const nav = createHexNavigation(map, props.colliders);
   nav.syncTrees(props.treeManager.trees);
-  const blueHome = props.keepDropoffPos;
+  const homes = TEAMS.flatMap((team): [UnitTeam, { x: number; z: number }][] => {
+    const base = props.bases[team];
+    return base ? [[team, base.keepDropoffPos]] : [];
+  });
+  const playerHome = props.bases[PLAYER_TEAM]!.keepDropoffPos;
   const canMine = (from: { x: number; z: number }, { entrance: [x, z] }: { entrance: [number, number] }) =>
     nav.resolveReachable(from.x, from.z, x, z, MINE_REACH) !== null;
-  const bases: [UnitTeam, { x: number; z: number }][] = [['blue', blueHome]];
-  if (props.redBase) bases.push(['red', props.redBase.keepDropoffPos]);
-  else report('warning', 'Rött slott saknas, så det finns ingen motståndare');
+  if (homes.length < 2) report('warning', 'Rött slott saknas, så det finns ingen motståndare');
 
-  for (const [team, home] of bases) {
-    const name = TEAM_NAMES[team];
+  for (const [team, home] of homes) {
+    const name = TEAM_INFO[team].label;
     if (!nav.isWalkablePoint(home.x, home.z)) {
       report('error', `${name}: det går inte att gå fram till slottet`, home);
       continue;
@@ -64,12 +65,11 @@ export function checkMap(file: MapFile, map: WorldMapData, props: WorldPropsResu
       report('warning', `${name}: fler arbetare än maten räcker till (${food} av ${STARTING_FOOD_CAPACITY})`, home);
     }
   }
-  if (props.redBase) {
-    const { x, z } = props.redBase.keepDropoffPos;
-    if (!nav.isReachable(blueHome.x, blueHome.z, x, z)) report('error', 'Det går inte att gå mellan slotten', { x, z });
+  for (const [, { x, z }] of homes) {
+    if (!nav.isReachable(playerHome.x, playerHome.z, x, z)) report('error', 'Det går inte att gå mellan slotten', { x, z });
   }
   for (const { entrance: [x, z], owner } of file.goldMines) {
-    if (owner === 'neutral' && !canMine(blueHome, { entrance: [x, z] })) {
+    if (owner === 'neutral' && !canMine(playerHome, { entrance: [x, z] })) {
       report('warning', 'En gul guldgruva går inte att nå', { x, z });
     }
   }

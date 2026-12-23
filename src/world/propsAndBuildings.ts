@@ -32,8 +32,10 @@ import {
 import type { SharedWorldUniforms } from './terrain';
 import { EconomyNodesManager, createEconomyNodesManager } from './economyNodes';
 import { BUILDING_STATS } from './gameRules';
-import { EnemyBuilding, EnemyBuildingsManager, createEnemyBuildingsManager } from './enemyBuildings';
+import { EnemyBuildingsManager, createEnemyBuildingsManager } from './enemyBuildings';
+import { PLAYER_TEAM, type UnitTeam } from './teams';
 import { InteractiveTreeManager, createInteractiveTreeManager } from './treeManager';
+import type { StartingBase } from './units/types';
 import { StaticCollider, computeBuildingColliderRadius } from './worldMap';
 
 export interface AnimatedPart {
@@ -74,15 +76,8 @@ export interface WorldPropsResult {
   treeManager: InteractiveTreeManager;
   economyNodes: EconomyNodesManager;
   enemyBuildings: EnemyBuildingsManager;
-  lumberDropoffPos: THREE.Vector3;
-  keepDropoffPos: THREE.Vector3;
-  lumberMill?: EnemyBuilding; // Set where the starter lumber mill can be destroyed
-  /** Set on maps where red is a full AI player instead of just an outpost. */
-  redBase?: {
-    lumberDropoffPos: THREE.Vector3;
-    keepDropoffPos: THREE.Vector3;
-    lumberMill?: EnemyBuilding;
-  };
+  /** Teams that take part in the match. The player always does; a team without a base is just an outpost. */
+  bases: Partial<Record<UnitTeam, StartingBase>>;
   foodCapacity: number; // Per team
 }
 
@@ -572,6 +567,7 @@ export function buildWorldPropsAndBuildings(
         2.8
       );
       enemyBuildings.registerBuilding({
+        team: 'red',
         name: 'Rött Utposttorn',
         x: px,
         y: OUTPOST_Y,
@@ -628,6 +624,7 @@ export function buildWorldPropsAndBuildings(
     4.2
   );
   enemyBuildings.registerBuilding({
+    team: 'red',
     name: 'Röd Kasern',
     x: outX + 2.8,
     y: OUTPOST_Y,
@@ -652,6 +649,7 @@ export function buildWorldPropsAndBuildings(
     3.8
   );
   enemyBuildings.registerBuilding({
+    team: 'red',
     name: 'Röd Brädgård',
     x: outX - 1.8,
     y: OUTPOST_Y,
@@ -673,6 +671,7 @@ export function buildWorldPropsAndBuildings(
     3.6
   );
   enemyBuildings.registerBuilding({
+    team: 'red',
     name: 'Röd Smedja',
     x: outX + 4.4,
     y: OUTPOST_Y,
@@ -1031,8 +1030,7 @@ export function buildWorldPropsAndBuildings(
     treeManager,
     economyNodes,
     enemyBuildings,
-    lumberDropoffPos,
-    keepDropoffPos,
+    bases: { [PLAYER_TEAM]: { lumberDropoffPos, keepDropoffPos } },
     foodCapacity: 12,
   };
 }

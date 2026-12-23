@@ -4,6 +4,7 @@ import type { ConstructionSite } from '../construction';
 import type { GoldMineNode, StoneQuarryNode } from '../economyNodes';
 import type { HarvestableTree } from '../treeManager';
 import { FOREST_BLOCK_TREE_COUNT } from '../worldMap';
+import { PLAYER_TEAM } from '../teams';
 import type { UnitEffects } from './effects';
 import type { UnitMovement } from './movement';
 import type { UnitSelection } from './selection';
@@ -178,7 +179,7 @@ export function createUnitGathering(
 
   const assignWorkerToBuild = (site: ConstructionSite) => {
     const workers = units.filter(
-      (u) => u.alive && u.team === 'blue' && u.unitType === 'worker' && siteStandPoint(u, site) !== null
+      (u) => u.alive && u.team === PLAYER_TEAM && u.unitType === 'worker' && siteStandPoint(u, site) !== null
     );
     const selectedWorkers = workers.filter((u) => u.selected);
     const pool = selectedWorkers.length > 0 ? selectedWorkers : workers;

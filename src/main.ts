@@ -30,7 +30,8 @@ import {
   REQUIRED_ASSETS,
 } from './world/propsAndBuildings';
 import { MAX_TRAINING_QUEUE } from './world/gameRules';
-import { MAP_FILE_ASSETS } from './world/mapProps';
+import { teamModels } from './world/mapProps';
+import { PLAYER_TEAM, TEAMS, TEAM_INFO, type UnitTeam } from './world/teams';
 import { TerrainResult, buildTerrain } from './world/terrain';
 import { SharedWorldUniforms, createSharedWorldUniforms } from './world/tslShaders';
 import { type TrainingQueue, type TrainingSystem, createTrainingSystem } from './world/training';
@@ -41,7 +42,6 @@ import {
   TeamBase,
   UNIT_COSTS,
   UnitSystem,
-  UnitTeam,
   UnitType,
   WorkerCommandMode,
 } from './world/units/types';
@@ -53,6 +53,13 @@ const DEFAULT_MAP_ID = 'twisted_meadows';
 const START_MAP_ID = new URLSearchParams(location.search).get('map') ?? DEFAULT_MAP_ID;
 const draftEntry = START_MAP_ID === DRAFT_MAP_ID ? getDraftEntry() : null;
 const MAPS = draftEntry ? [draftEntry, ...SAVED_MAPS] : SAVED_MAPS;
+
+/** One participant in the match. */
+interface MatchSide {
+  team: UnitTeam;
+  construction: ConstructionSystem;
+  ai: AiPlayer | null; // Null for the player
+}
 
 interface ActiveMapRuntime {
   entry: MapEntry;
@@ -67,10 +74,9 @@ interface ActiveMapRuntime {
   treeManager: InteractiveTreeManager;
   economyNodes: EconomyNodesManager;
   enemyBuildings: EnemyBuildingsManager;
-  construction: ConstructionSystem;
-  redConstruction: ConstructionSystem | null;
+  sides: MatchSide[]; // Whoever has a base, the player first
+  construction: ConstructionSystem; // The player's
   training: TrainingSystem;
-  ai: AiPlayer | null; // Null on maps where red is just an outpost
   gameOver: boolean;
   keepDropoffPos: THREE.Vector3;
   foodCapacity: number;
@@ -287,7 +293,7 @@ async function bootstrap() {
 
   // ---- Workers without a job
   const idleWorkers = () =>
-    (activeRuntime?.units.getTeamUnits('blue') ?? []).filter(
+    (activeRuntime?.units.getTeamUnits(PLAYER_TEAM) ?? []).filter(
       (u) => u.unitType === 'worker' && activeRuntime!.units.isStandingIdle(u)
     );
   let lastIdleWorkerId = -1;
@@ -379,7 +385,7 @@ async function bootstrap() {
   const assetBank = createAssetBank(sharedUniforms);
   const allAssets = [
     ...REQUIRED_ASSETS,
-    ...MAP_FILE_ASSETS,
+    ...teamModels(PLAYER_TEAM),
     ...MAPS.flatMap((m) => m.models),
     ...KAYKIT_TERRAIN_ASSETS,
     ...KAYKIT_WATER_ASSETS,
@@ -470,7 +476,8 @@ async function bootstrap() {
     hpBarDom.clear();
 
     const nav = createHexNavigation(map, worldProps.colliders);
-    const { keepDropoffPos, treeManager, economyNodes, enemyBuildings, buildBlockers } = worldProps;
+    const { bases, treeManager, economyNodes, enemyBuildings, buildBlockers } = worldProps;
+    const { keepDropoffPos } = bases[PLAYER_TEAM]!;
     nav.syncTrees(treeManager.trees);
     treeManager.setOnTreeFelled((felledTree) => {
       if (nav.onTreeFelled(felledTree.x, felledTree.z)) {
@@ -501,8 +508,12 @@ async function bootstrap() {
       economyNodes.stoneNodes.some((s) => s.remaining > 0 && isWithin(s, x, z, 4.0)) ||
       constructions.some((c) => c.getSites().some((s) => isWithin(s, x, z, 5.5)));
 
+    const teamBases = new Map<UnitTeam, TeamBase>();
+    const ais = new Map<UnitTeam, AiPlayer>();
+    const isSeen = (x: number, z: number) => !fogOfWar.isEnabled() || fogOfWar.getVisibilityAt(x, z).visible > 0.35;
+
     const construction = createConstructionSystem(
-      'blue',
+      PLAYER_TEAM,
       assetBank,
       map,
       enemyBuildings,
@@ -529,38 +540,34 @@ async function bootstrap() {
     );
     root.add(construction.group);
     constructions.push(construction);
+    teamBases.set(PLAYER_TEAM, { ...bases[PLAYER_TEAM]!, construction });
 
-    const { redBase } = worldProps;
-    let ai: AiPlayer | null = null;
-    let red: TeamBase | null = null;
-    if (redBase) {
-      const redConstruction = createConstructionSystem(
-        'red',
+    for (const team of TEAMS) {
+      const base = bases[team];
+      if (!base || team === PLAYER_TEAM) continue;
+      const home = base.keepDropoffPos;
+      const aiConstruction = createConstructionSystem(
+        team,
         assetBank,
         map,
         enemyBuildings,
         worldProps.animatedParts,
         isObstructed,
-        (x, z) => nav.isReachable(redBase.keepDropoffPos.x, redBase.keepDropoffPos.z, x, z),
+        (x, z) => nav.isReachable(home.x, home.z, x, z),
         (site, bp) => {
-          ai?.addFoodCapacity(bp.foodBonus);
-          if (activeRuntime) {
-            const vis = activeRuntime.fogOfWar.isEnabled()
-              ? activeRuntime.fogOfWar.getVisibilityAt(site.x, site.z).visible
-              : 1;
-            if (vis > 0.35) activeRuntime.effects.spawnBuildCompleteBurst(site.x, site.y, site.z, 2.7);
-          }
+          ais.get(team)?.addFoodCapacity(bp.foodBonus);
+          if (isSeen(site.x, site.z)) activeRuntime?.effects.spawnBuildCompleteBurst(site.x, site.y, site.z, 2.7);
         }
       );
-      root.add(redConstruction.group);
-      constructions.push(redConstruction);
-      red = { ...redBase, construction: redConstruction };
+      root.add(aiConstruction.group);
+      constructions.push(aiConstruction);
+      teamBases.set(team, { ...base, construction: aiConstruction });
     }
 
     let lastAttackAlert = -Infinity;
     const onAttacked = (team: UnitTeam, x: number, z: number) => {
       // Only fights at home are worth a warning, not the ones the player went looking for
-      if (team !== 'blue' || !ai || !isWithin(keepDropoffPos, x, z, 50)) return;
+      if (team !== PLAYER_TEAM || ais.size === 0 || !isWithin(keepDropoffPos, x, z, 50)) return;
       const now = performance.now();
       if (now - lastAttackAlert > 15000) showAlert('⚠️ Din bas är under attack!');
       lastAttackAlert = now;
@@ -575,76 +582,59 @@ async function bootstrap() {
       treeManager,
       economyNodes,
       enemyBuildings,
-      bases: {
-        blue: {
-          construction,
-          lumberDropoffPos: worldProps.lumberDropoffPos,
-          keepDropoffPos,
-          lumberMill: worldProps.lumberMill,
-        },
-        red,
-      },
+      bases: teamBases,
       onSelectionChange: syncSelectionUI,
       onDeliverResource: (kind, amount, worldPos, team) => {
-        if (team === 'blue') addResource(kind, amount, worldPos);
-        else ai?.addResource(kind, amount);
+        if (team === PLAYER_TEAM) addResource(kind, amount, worldPos);
+        else ais.get(team)?.addResource(kind, amount);
       },
-      onBuildingDestroyed: (destroyedBldg) => {
+      onBuildingDestroyed: (destroyedBldg, by) => {
         for (const c of constructions) c.handleDestroyed(destroyedBldg);
-        if (activeRuntime) {
-          const vis = activeRuntime.fogOfWar.isEnabled()
-            ? activeRuntime.fogOfWar.getVisibilityAt(destroyedBldg.x, destroyedBldg.z).visible
-            : 1;
-          if (vis > 0.35) {
-            activeRuntime.effects.spawnBuildingCollapseBurst(
-              destroyedBldg.x,
-              destroyedBldg.y,
-              destroyedBldg.z,
-              destroyedBldg.radius
-            );
-          }
-        }
-        if (destroyedBldg.team === 'blue') {
-          ai?.addResource('gold', destroyedBldg.bountyGold);
-          fogOfWar.removeStaticVisionAt(destroyedBldg.x, destroyedBldg.z);
+        const { x, y, z, team, name, bountyGold } = destroyedBldg;
+        if (isSeen(x, z)) activeRuntime?.effects.spawnBuildingCollapseBurst(x, y, z, destroyedBldg.radius);
+        if (by !== PLAYER_TEAM) ais.get(by)?.addResource('gold', bountyGold);
+        if (team === PLAYER_TEAM) {
+          fogOfWar.removeStaticVisionAt(x, z);
           if (activeRuntime) activeRuntime.foodCapacity -= destroyedBldg.foodBonus;
-          showAlert(`🔥 ${destroyedBldg.name} har förstörts!`);
+          showAlert(`🔥 ${name} har förstörts!`);
           refreshEconomyUI();
           if (destroyedBldg.isKeep && activeRuntime && !activeRuntime.gameOver) {
             activeRuntime.gameOver = true;
-            showGameResult(false, `Ditt slott har fallit – Röda Riket tog hem slaget om ${map.name}.`);
+            showGameResult(false, `Ditt slott har fallit – ${TEAM_INFO[by].realm} tog hem slaget om ${map.name}.`);
           }
           return;
         }
-        ai?.addFoodCapacity(-destroyedBldg.foodBonus);
-        resources.gold += destroyedBldg.bountyGold;
-        bumpEl(resGoldEl);
-        spawnFloatingPopup(
-          `${destroyedBldg.name} förstörd! +${destroyedBldg.bountyGold} 🪙`,
-          '#fde047',
-          new THREE.Vector3(destroyedBldg.x, destroyedBldg.y + 5.0, destroyedBldg.z)
-        );
-        refreshEconomyUI();
-        if (destroyedBldg.isKeep && activeRuntime && !activeRuntime.gameOver) {
+        ais.get(team)?.addFoodCapacity(-destroyedBldg.foodBonus);
+        if (by === PLAYER_TEAM) {
+          resources.gold += bountyGold;
+          bumpEl(resGoldEl);
+          spawnFloatingPopup(`${name} förstörd! +${bountyGold} 🪙`, '#fde047', new THREE.Vector3(x, y + 5.0, z));
+          refreshEconomyUI();
+        }
+        if (!destroyedBldg.isKeep || !activeRuntime || activeRuntime.gameOver) return;
+        // The last one standing wins
+        const rivalsLeft = enemyBuildings.buildings.some((b) => b.isKeep && !b.destroyed && b.team !== PLAYER_TEAM);
+        if (rivalsLeft) {
+          showAlert(`🏳️ ${TEAM_INFO[team].realm} är besegrat!`);
+        } else {
           activeRuntime.gameOver = true;
-          showGameResult(true, `${destroyedBldg.name} har fallit i ruiner – du vann slaget om ${map.name}!`);
+          showGameResult(true, `${name} har fallit i ruiner – du vann slaget om ${map.name}!`);
         }
       },
-      onUnitKilled: (team, bountyGold, worldPos) => {
-        if (team === 'blue') {
-          ai?.addResource('gold', bountyGold);
-          refreshEconomyUI(); // Food is free again
-          return;
+      onUnitKilled: (team, bountyGold, worldPos, by) => {
+        if (by === PLAYER_TEAM) {
+          resources.gold += bountyGold;
+          bumpEl(resGoldEl);
+          spawnFloatingPopup(`+${bountyGold} 🪙`, '#fde047', worldPos);
+        } else {
+          ais.get(by)?.addResource('gold', bountyGold);
         }
-        resources.gold += bountyGold;
-        bumpEl(resGoldEl);
-        spawnFloatingPopup(`+${bountyGold} 🪙`, '#fde047', worldPos);
-        refreshEconomyUI();
+        if (by === PLAYER_TEAM || team === PLAYER_TEAM) refreshEconomyUI(); // Losing a unit frees its food
       },
       onAttacked,
     });
     const training = createTrainingSystem({
-      team: 'blue',
+      team: PLAYER_TEAM,
       buildings: enemyBuildings,
       units,
       resources,
@@ -655,8 +645,8 @@ async function bootstrap() {
         spawnFloatingPopup(`${UNIT_COSTS[unitType].label} klar!`, '#93c5fd', new THREE.Vector3(b.x, b.y + 5.0, b.z));
       },
     });
-    if (red) {
-      ai = createAiPlayer(map, nav, units, enemyBuildings, red, worldProps.foodCapacity);
+    for (const [team, base] of teamBases) {
+      if (team !== PLAYER_TEAM) ais.set(team, createAiPlayer(team, map, nav, units, enemyBuildings, base, worldProps.foodCapacity));
     }
     root.add(units.group);
     units.setUnitScaleMultiplier(activeUnitScale);
@@ -686,12 +676,11 @@ async function bootstrap() {
       treeManager: worldProps.treeManager,
       economyNodes: worldProps.economyNodes,
       enemyBuildings: worldProps.enemyBuildings,
+      sides: [...teamBases].map(([team, base]) => ({ team, construction: base.construction, ai: ais.get(team) ?? null })),
       construction,
-      redConstruction: red?.construction ?? null,
       training,
-      ai,
       gameOver: false,
-      keepDropoffPos: worldProps.keepDropoffPos,
+      keepDropoffPos,
       foodCapacity: worldProps.foodCapacity,
       fogOfWar,
       units,
@@ -978,7 +967,7 @@ async function bootstrap() {
     pointerNdc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
     raycaster.setFromCamera(pointerNdc, camera);
     const friendly = activeRuntime.enemyBuildings.buildings.filter(
-      (b) => b.team === 'blue' && !b.destroyed && !b.hidden && b.mesh.visible
+      (b) => b.team === PLAYER_TEAM && !b.destroyed && !b.hidden && b.mesh.visible
     );
     if (friendly.length === 0) return null;
     const hits = raycaster.intersectObjects(
@@ -1118,7 +1107,7 @@ async function bootstrap() {
             pt.x,
             pt.z,
             1.4,
-            (b) => b.team === 'blue' && !b.destroyed
+            (b) => b.team === PLAYER_TEAM && !b.destroyed
           );
         if (hitFriendlyBldg) {
           selectBuilding(hitFriendlyBldg);
@@ -1243,13 +1232,12 @@ async function bootstrap() {
         ? activeRuntime.fogOfWar.getVisibilityAt
         : undefined;
       activeRuntime.enemyBuildings.update(dt, fowQuery);
-      activeRuntime.construction.update(dt);
-      activeRuntime.redConstruction?.update(dt, fowQuery);
+      for (const { team, construction } of activeRuntime.sides) construction.update(dt, team === PLAYER_TEAM ? undefined : fowQuery);
       activeRuntime.training.update(dt);
       if (selectedBuilding?.destroyed) selectBuilding(null);
       updateTrainingProgress();
       refreshIdleWorkers();
-      if (aiEnabled && !activeRuntime.gameOver) activeRuntime.ai?.update(dt);
+      if (aiEnabled && !activeRuntime.gameOver) for (const { ai } of activeRuntime.sides) ai?.update(dt);
       activeRuntime.units.update(dt, elapsed, fowQuery, camera);
       const unitPositions = activeRuntime.units.getPositions();
       activeRuntime.fogOfWar.setDynamicVisionPositions(unitPositions);
@@ -1298,10 +1286,14 @@ async function bootstrap() {
         part.mesh.rotation[part.axis] += part.speed * dt;
       }
 
+      const { units } = activeRuntime;
       minimap.update(
         activeRuntime.fogOfWar,
         unitPositions,
-        activeRuntime.units.getTeamUnits('red').map((u) => u.pos),
+        TEAMS.filter((t) => t !== PLAYER_TEAM).map((t) => ({
+          color: TEAM_INFO[t].dotColor,
+          positions: units.getTeamUnits(t).map((u) => u.pos),
+        })),
         rtsCamera.getTarget(),
         rtsCamera.getDistance()
       );

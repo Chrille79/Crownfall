@@ -5,7 +5,7 @@ import type { FogOfWarSystem } from './fogOfWar';
 import { BUILDING_STATS } from './gameRules';
 import { HEX_R, HEX_SCALE_XZ, hexToWorld } from './mapData';
 import type { AnimatedPart } from './propsAndBuildings';
-import type { UnitTeam } from './units/types';
+import { PLAYER_TEAM, TEAM_INFO, type UnitTeam, teamAsset } from './teams';
 import type { WorldMapData } from './worldMap';
 
 export type BuildingKind = 'farm' | 'barracks' | 'archeryrange' | 'church' | 'tower' | 'lumbermill';
@@ -14,7 +14,7 @@ export interface BuildingBlueprint {
   kind: BuildingKind;
   name: string;
   icon: string;
-  asset: string;
+  asset: string; // See teamAsset
   scale: number;
   woodCost: number;
   stoneCost: number;
@@ -30,7 +30,7 @@ export const BUILDING_BLUEPRINTS: Record<BuildingKind, BuildingBlueprint> = {
     kind: 'farm',
     name: 'Väderkvarn',
     icon: '🌾',
-    asset: 'buildings/blue/building_windmill_blue.gltf',
+    asset: 'buildings/{team}/building_windmill_{team}.gltf',
     scale: 3.65,
     woodCost: 40,
     stoneCost: 0,
@@ -44,7 +44,7 @@ export const BUILDING_BLUEPRINTS: Record<BuildingKind, BuildingBlueprint> = {
     kind: 'barracks',
     name: 'Kasern',
     icon: '⚔️',
-    asset: 'buildings/blue/building_barracks_blue.gltf',
+    asset: 'buildings/{team}/building_barracks_{team}.gltf',
     scale: 3.85,
     woodCost: 60,
     stoneCost: 30,
@@ -58,7 +58,7 @@ export const BUILDING_BLUEPRINTS: Record<BuildingKind, BuildingBlueprint> = {
     kind: 'archeryrange',
     name: 'Skyttebana',
     icon: '🏹',
-    asset: 'buildings/blue/building_archeryrange_blue.gltf',
+    asset: 'buildings/{team}/building_archeryrange_{team}.gltf',
     scale: 3.65,
     woodCost: 60,
     stoneCost: 0,
@@ -72,7 +72,7 @@ export const BUILDING_BLUEPRINTS: Record<BuildingKind, BuildingBlueprint> = {
     kind: 'church',
     name: 'Kyrka',
     icon: '⛪',
-    asset: 'buildings/blue/building_church_blue.gltf',
+    asset: 'buildings/{team}/building_church_{team}.gltf',
     scale: 3.65,
     woodCost: 60,
     stoneCost: 60,
@@ -86,7 +86,7 @@ export const BUILDING_BLUEPRINTS: Record<BuildingKind, BuildingBlueprint> = {
     kind: 'tower',
     name: 'Vakttorn',
     icon: '🏰',
-    asset: 'buildings/blue/building_tower_B_blue.gltf',
+    asset: 'buildings/{team}/building_tower_B_{team}.gltf',
     scale: 3.55,
     woodCost: 30,
     stoneCost: 40,
@@ -100,7 +100,7 @@ export const BUILDING_BLUEPRINTS: Record<BuildingKind, BuildingBlueprint> = {
     kind: 'lumbermill',
     name: 'Brädgård',
     icon: '🪓',
-    asset: 'buildings/blue/building_lumbermill_blue.gltf',
+    asset: 'buildings/{team}/building_lumbermill_{team}.gltf',
     scale: 3.65,
     woodCost: 50,
     stoneCost: 0,
@@ -163,8 +163,8 @@ export function createConstructionSystem(
   const group = new THREE.Group();
   group.name = `${team}_Buildings_${map.id}`;
 
-  const assetFor = (bp: BuildingBlueprint) =>
-    team === 'blue' ? bp.asset : bp.asset.replace('/blue/', '/red/').replace('_blue.', '_red.');
+  const isPlayer = team === PLAYER_TEAM;
+  const assetFor = (bp: BuildingBlueprint) => teamAsset(bp.asset, team);
 
   const sites: ConstructionSite[] = [];
   const occupiedHexKeys = new Set<string>();
@@ -271,7 +271,7 @@ export function createConstructionSystem(
 
     // The enemy's buildings stay hidden until the player has seen them
     const root = new THREE.Group();
-    root.visible = team === 'blue';
+    root.visible = isPlayer;
     group.add(root);
 
     const scaffoldingMesh = bank.clone('buildings/neutral/building_scaffolding.gltf');
@@ -288,7 +288,7 @@ export function createConstructionSystem(
     const siteRing = new THREE.Mesh(
       new THREE.RingGeometry(2.2, 2.55, 6),
       new THREE.MeshBasicMaterial({
-        color: new THREE.Color(team === 'blue' ? '#facc15' : '#ef4444'),
+        color: new THREE.Color(isPlayer ? '#facc15' : TEAM_INFO[team].color),
         transparent: true,
         opacity: 0.72,
         side: THREE.DoubleSide,
@@ -314,14 +314,14 @@ export function createConstructionSystem(
       destroyed: false,
       building: buildings.registerBuilding({
         team,
-        name: team === 'blue' ? bp.name : `Fiendens ${bp.name}`,
+        name: isPlayer ? bp.name : `Fiendens ${bp.name}`,
         x,
         y,
         z,
         radius: 2.4,
         scale: bp.scale,
         maxHp: bp.maxHp,
-        hidden: team !== 'blue',
+        hidden: !isPlayer,
         mesh: buildingMesh,
       }),
       root,
