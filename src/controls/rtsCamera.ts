@@ -16,7 +16,8 @@ export interface RTSCameraController {
 
 export function createRTSCamera(
   camera: THREE.PerspectiveCamera,
-  domElement: HTMLElement
+  domElement: HTMLElement,
+  canLeftPan?: () => boolean
 ): RTSCameraController {
   let activePresets: MapCameraPreset[] = [];
   let panBound = 54;
@@ -40,7 +41,9 @@ export function createRTSCamera(
   const MAX_PITCH = 1.24;
 
   const keys = new Set<string>();
-  let dragMode: 'none' | 'pan' | 'orbit' = 'none';
+  let dragMode: 'none' | 'pending_left_pan' | 'pan' | 'orbit' = 'none';
+  let downX = 0;
+  let downY = 0;
   let lastX = 0;
   let lastY = 0;
 
@@ -64,14 +67,19 @@ export function createRTSCamera(
   };
 
   const onPointerDown = (e: PointerEvent) => {
-    // Left-drag is now the classic green RTS selection box; Middle-drag pans and Right-drag orbits!
-    if (e.button === 1) {
+    // Left-drag (without Ctrl) pans camera; Ctrl+Left-drag draws the selection box; Middle-drag pans; Right-drag orbits!
+    if (e.button === 0 && !e.ctrlKey && !e.metaKey && (!canLeftPan || canLeftPan())) {
+      dragMode = 'pending_left_pan';
+    } else if (e.button === 1) {
       dragMode = 'pan';
+      domElement.style.cursor = 'grabbing';
     } else if (e.button === 2) {
       dragMode = 'orbit';
     } else {
       return;
     }
+    downX = e.clientX;
+    downY = e.clientY;
     lastX = e.clientX;
     lastY = e.clientY;
     domElement.setPointerCapture(e.pointerId);
@@ -79,6 +87,14 @@ export function createRTSCamera(
 
   const onPointerMove = (e: PointerEvent) => {
     if (dragMode === 'none') return;
+    if (dragMode === 'pending_left_pan') {
+      if (Math.hypot(e.clientX - downX, e.clientY - downY) <= 5) return;
+      dragMode = 'pan';
+      lastX = e.clientX;
+      lastY = e.clientY;
+      domElement.style.cursor = 'grabbing';
+      return;
+    }
     const dx = e.clientX - lastX;
     const dy = e.clientY - lastY;
     lastX = e.clientX;
@@ -99,6 +115,7 @@ export function createRTSCamera(
   };
 
   const onPointerUp = (e: PointerEvent) => {
+    if (dragMode === 'pan') domElement.style.cursor = '';
     dragMode = 'none';
     if (domElement.hasPointerCapture(e.pointerId)) {
       domElement.releasePointerCapture(e.pointerId);

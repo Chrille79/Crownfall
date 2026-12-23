@@ -143,6 +143,8 @@ export interface UnitSystem {
   setUnitScaleMultiplier: (mult: number) => void;
   selectAll: () => void;
   selectArmy: () => void;
+  clearSelection: () => void;
+  selectUnitAt: (x: number, z: number, toggle?: boolean) => boolean;
   selectInScreenRect: (
     minX: number,
     minY: number,

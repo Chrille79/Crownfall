@@ -122,7 +122,25 @@ export function createUnitFactory(world: UnitWorld) {
           if (!variants) matCache.set(stdOrig, (variants = new Map()));
           let enhanced = variants.get(cacheKey);
           if (!enhanced) {
-            const mat = enhanceStylizedMaterial(stdOrig, sharedUniforms, { roughness: tintHex ? 0.62 : 0.72 });
+            const isKnight = teamSwap?.unitType === 'knight';
+            const rimColor = teamSwap
+              ? new THREE.Color(
+                  teamSwap.faction === 'red'
+                    ? '#ff9898'
+                    : teamSwap.faction === 'yellow'
+                      ? '#ffe680'
+                      : teamSwap.faction === 'green'
+                        ? '#86f09c'
+                        : '#8cd4ff'
+                )
+              : undefined;
+            const mat = enhanceStylizedMaterial(stdOrig, sharedUniforms, {
+              roughness: isKnight ? 0.44 : tintHex ? 0.56 : 0.60,
+              metalness: isKnight ? 0.26 : 0.06,
+              rimColor,
+              rimStrength: teamSwap ? (isKnight ? 0.34 : 0.24) : 0,
+              rimPower: 2.7,
+            });
             if (teamSwap && stdOrig.map) {
               const tKey = `${stdOrig.map.uuid}:${teamSwap.unitType}:${teamSwap.faction}`;
               let swapped = texCache.get(tKey);

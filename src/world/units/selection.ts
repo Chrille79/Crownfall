@@ -6,7 +6,8 @@ import type { UnitWorld } from './world';
 export type UnitSelection = ReturnType<typeof createUnitSelection>;
 
 /** Which of the player's units are selected, and the rings that show it. */
-export function createUnitSelection({ units, onSelectionChange }: UnitWorld) {
+export function createUnitSelection(world: UnitWorld) {
+  const { units, onSelectionChange } = world;
   const refreshSelectionRings = () => {
     let selCount = 0;
     let totalBlue = 0;
@@ -47,11 +48,47 @@ export function createUnitSelection({ units, onSelectionChange }: UnitWorld) {
     soundManager.playUI('selectUnit');
   };
 
+  const clearSelection = () => {
+    let changed = false;
+    for (const u of units) {
+      if (u.team === 'blue' && u.selected) {
+        u.selected = false;
+        changed = true;
+      }
+    }
+    if (changed) refreshSelectionRings();
+  };
+
   const selectOnly = (unit: GameUnit | null) => {
     for (const u of units) {
       if (u.team === 'blue') u.selected = u === unit;
     }
     refreshSelectionRings();
+  };
+
+  const selectUnitAt = (x: number, z: number, toggle = false): boolean => {
+    let clickedUnit: GameUnit | null = null;
+    let bestDist = 2.05 * world.scaleMultiplier;
+    for (const u of units) {
+      if (!u.alive || u.team !== 'blue') continue;
+      const d = Math.hypot(u.pos.x - x, u.pos.z - z);
+      if (d < bestDist) {
+        bestDist = d;
+        clickedUnit = u;
+      }
+    }
+    if (!clickedUnit) return false;
+
+    if (toggle) {
+      clickedUnit.selected = !clickedUnit.selected;
+    } else {
+      for (const u of units) {
+        if (u.team === 'blue') u.selected = u === clickedUnit;
+      }
+    }
+    refreshSelectionRings();
+    soundManager.playUI('selectUnit');
+    return true;
   };
 
   const tmpProj = new THREE.Vector3();
@@ -75,18 +112,23 @@ export function createUnitSelection({ units, onSelectionChange }: UnitWorld) {
         inside.push(u);
       }
     }
-    if (inside.length === 0) return 0;
-
-    // Classic Warcraft III ergonomics: if both soldiers and workers are dragged, select all soldiers first if desired;
-    // selecting everyone inside the green box feels direct & intuitive!
     const insideSet = new Set(inside);
     for (const u of units) {
       if (u.team === 'blue') u.selected = insideSet.has(u);
     }
     refreshSelectionRings();
-    soundManager.playUI('selectUnit');
+    if (inside.length > 0) soundManager.playUI('selectUnit');
     return inside.length;
   };
 
-  return { refreshSelectionRings, getSelectedBlueUnits, selectAll, selectArmy, selectOnly, selectInScreenRect };
+  return {
+    refreshSelectionRings,
+    getSelectedBlueUnits,
+    selectAll,
+    selectArmy,
+    clearSelection,
+    selectOnly,
+    selectUnitAt,
+    selectInScreenRect,
+  };
 }

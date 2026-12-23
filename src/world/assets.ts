@@ -17,7 +17,15 @@ export interface AssetBank {
 export function enhanceStylizedMaterial(
   mat: THREE.MeshStandardMaterial,
   sharedUniforms: SharedWorldUniforms,
-  options?: { windSway?: boolean; windAmp?: number; roughness?: number }
+  options?: {
+    windSway?: boolean;
+    windAmp?: number;
+    roughness?: number;
+    metalness?: number;
+    rimColor?: THREE.Color;
+    rimStrength?: number;
+    rimPower?: number;
+  }
 ): THREE.MeshStandardMaterial {
   const nodeMat = new THREE.MeshStandardNodeMaterial();
   nodeMat.color.copy(mat.color);
@@ -33,7 +41,7 @@ export function enhanceStylizedMaterial(
   nodeMat.side = mat.side;
   nodeMat.vertexColors = mat.vertexColors;
   nodeMat.roughness = options?.roughness ?? 0.66;
-  nodeMat.metalness = 0.03;
+  nodeMat.metalness = options?.metalness ?? 0.03;
 
   if (nodeMat.map) {
     nodeMat.map.colorSpace = THREE.SRGBColorSpace;
@@ -43,6 +51,9 @@ export function enhanceStylizedMaterial(
   applyCrownfallMaterialNodes(nodeMat, sharedUniforms, {
     windSway: options?.windSway,
     windAmp: options?.windAmp ?? 0.085,
+    rimColor: options?.rimColor,
+    rimStrength: options?.rimStrength,
+    rimPower: options?.rimPower,
   });
 
   return nodeMat as unknown as THREE.MeshStandardMaterial;

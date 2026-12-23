@@ -213,7 +213,7 @@ async function bootstrap() {
       buildingRing.position.set(b.x, b.y + 0.14, b.z);
       buildingRing.scale.setScalar(b.radius + 1.2);
       activeRuntime?.units.selectOnly(null);
-      setCommandTab('train');
+      if (b.trains !== null) setCommandTab('train');
       soundManager.playUI('uiClick');
     }
     refreshEconomyUI();
@@ -360,7 +360,8 @@ async function bootstrap() {
   pmrem.dispose();
 
   const camera = new THREE.PerspectiveCamera(44, window.innerWidth / window.innerHeight, 0.5, 1250);
-  const rtsCamera = createRTSCamera(camera, canvas);
+  let activeRuntime: ActiveMapRuntime | null = null;
+  const rtsCamera = createRTSCamera(camera, canvas, () => !activeRuntime?.construction.isPlacing());
 
   // Shared live TSL shader uniforms & persistent FoW texture synchronized across terrain, buildings, foliage, water & units
   const sharedUniforms: SharedWorldUniforms = createSharedWorldUniforms();
@@ -391,7 +392,6 @@ async function bootstrap() {
 
   // 4. Shared UI State
   let activeTerrainStyle: 'custom' | 'kaykit' = 'custom';
-  let activeRuntime: ActiveMapRuntime | null = null;
   let fowEnabled = true;
   let aiEnabled = true;
   let activeUnitScale = 1.5;
@@ -436,6 +436,7 @@ async function bootstrap() {
       activeRuntime.fogOfWar.dispose();
       activeRuntime = null;
     }
+    selectBuilding(null);
 
     sharedUniforms.uMapSize.value = map.mapSize;
     atmosphere.setMapScale(map.shadowExtent);
@@ -843,6 +844,7 @@ async function bootstrap() {
   });
 
   document.getElementById('btn-select-all')?.addEventListener('click', () => {
+    selectBuilding(null);
     activeRuntime?.units.selectAll();
   });
 
@@ -938,12 +940,18 @@ async function bootstrap() {
     if (activeRuntime) void loadMap(activeRuntime.entry);
   });
 
-  // Left-drag Green RTS Selection Box + Click to select / command / place buildings!
+  // Controls:
+  // - Left-drag: Pan camera
+  // - Ctrl + Left-drag: Green RTS selection box (multi-select)
+  // - Left-click: Select friendly unit or building; empty ground clears selection (Ctrl+Left-click toggles unit)
+  // - Right-click: Issue context-sensitive order (wood/stone/gold/build/attack/move)
+  // - Right-drag: Rotate/tilt camera
   const raycaster = new THREE.Raycaster();
   const pointerNdc = new THREE.Vector2();
   let pointerDownX = 0;
   let pointerDownY = 0;
   let pointerDownBtn = -1;
+  let pointerDownCtrl = false;
   let isBoxSelecting = false;
 
   const raycastTerrain = (clientX: number, clientY: number): THREE.Vector3 | null => {
@@ -962,6 +970,31 @@ async function bootstrap() {
     return hits.length > 0 ? hits[0].point : null;
   };
 
+  // True 3D mesh raycast against friendly buildings so clicking tall towers/castle roofs selects them reliably!
+  const pickFriendlyBuilding3D = (clientX: number, clientY: number) => {
+    if (!activeRuntime) return null;
+    const rect = canvas.getBoundingClientRect();
+    pointerNdc.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+    pointerNdc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+    raycaster.setFromCamera(pointerNdc, camera);
+    const friendly = activeRuntime.enemyBuildings.buildings.filter(
+      (b) => b.team === 'blue' && !b.destroyed && !b.hidden && b.mesh.visible
+    );
+    if (friendly.length === 0) return null;
+    const hits = raycaster.intersectObjects(
+      friendly.map((b) => b.mesh),
+      true
+    );
+    if (hits.length === 0) return null;
+    let obj: THREE.Object3D | null = hits[0].object;
+    while (obj) {
+      const match = friendly.find((b) => b.mesh === obj);
+      if (match) return match;
+      obj = obj.parent;
+    }
+    return null;
+  };
+
   canvas.addEventListener('pointermove', (e) => {
     if (!activeRuntime) return;
     if (activeRuntime.construction.isPlacing()) {
@@ -972,7 +1005,7 @@ async function bootstrap() {
       return;
     }
 
-    if (pointerDownBtn === 0) {
+    if (pointerDownBtn === 0 && pointerDownCtrl) {
       const moved = Math.hypot(e.clientX - pointerDownX, e.clientY - pointerDownY);
       if (moved > 8) {
         isBoxSelecting = true;
@@ -993,22 +1026,27 @@ async function bootstrap() {
     pointerDownX = e.clientX;
     pointerDownY = e.clientY;
     pointerDownBtn = e.button;
+    pointerDownCtrl = e.ctrlKey || e.metaKey;
     isBoxSelecting = false;
     // Keep receiving the drag even when the button is released over a HUD panel
     canvas.setPointerCapture(e.pointerId);
   });
   canvas.addEventListener('pointercancel', () => {
     pointerDownBtn = -1;
+    pointerDownCtrl = false;
     isBoxSelecting = false;
     selectionBoxEl.classList.add('hidden');
   });
   canvas.addEventListener('pointerup', (e) => {
     const btn = pointerDownBtn;
+    const wasCtrl = pointerDownCtrl;
     pointerDownBtn = -1;
+    pointerDownCtrl = false;
     if (isBoxSelecting) {
       isBoxSelecting = false;
       selectionBoxEl.classList.add('hidden');
       if (activeRuntime && btn === 0) {
+        selectBuilding(null);
         const minX = Math.min(pointerDownX, e.clientX);
         const minY = Math.min(pointerDownY, e.clientY);
         const maxX = Math.max(pointerDownX, e.clientX);
@@ -1066,17 +1104,56 @@ async function bootstrap() {
     if (!pt) return;
 
     if (btn === 0) {
-      const hit = activeRuntime.enemyBuildings.findAtPoint(pt.x, pt.z, 1.4, (b) => b.team === 'blue' && b.trains !== null);
-      selectBuilding(hit);
-      if (hit) return;
+      // 1. Left-click on friendly unit -> select it (Ctrl+Left-click toggles multi-select!)
+      if (activeRuntime.units.selectUnitAt(pt.x, pt.z, wasCtrl)) {
+        selectBuilding(null);
+        return;
+      }
+
+      // 2. Left-click on friendly building (3D mesh raycast + ground fallback) -> select building & show queue!
+      if (!wasCtrl) {
+        const hitFriendlyBldg =
+          pickFriendlyBuilding3D(e.clientX, e.clientY) ??
+          activeRuntime.enemyBuildings.findAtPoint(
+            pt.x,
+            pt.z,
+            1.4,
+            (b) => b.team === 'blue' && !b.destroyed
+          );
+        if (hitFriendlyBldg) {
+          selectBuilding(hitFriendlyBldg);
+          return;
+        }
+
+        // 3. Left-click on empty ground -> clear all selection!
+        selectBuilding(null);
+        activeRuntime.units.clearSelection();
+      }
+      return;
     }
 
+    // Right-click -> execute context-sensitive order for currently selected units (wood, stone, gold, build, attack, move)
     activeRuntime.units.commandOrSelectAt(
       pt.x,
       pt.z,
-      btn === 2,
+      true,
       activeRuntime.fogOfWar.isEnabled() ? activeRuntime.fogOfWar.getVisibilityAt : undefined
     );
+  });
+
+  // Visual crosshair cursor when holding Ctrl for multi-select box
+  window.addEventListener('keydown', (e) => {
+    if ((e.key === 'Control' || e.key === 'Meta') && !activeRuntime?.construction.isPlacing()) {
+      canvas.style.cursor = 'crosshair';
+    }
+  });
+  window.addEventListener('keyup', (e) => {
+    if (e.key === 'Control' || e.key === 'Meta') {
+      if (canvas.style.cursor === 'crosshair') canvas.style.cursor = '';
+    }
+  });
+  window.addEventListener('blur', () => {
+    if (canvas.style.cursor === 'crosshair') canvas.style.cursor = '';
   });
 
   // Keyboard shortcuts 1-5 + Escape to cancel building placement
