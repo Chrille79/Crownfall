@@ -25,6 +25,14 @@ interface SlashArc {
   baseYaw: number;
 }
 
+interface HealGlow {
+  mesh: THREE.Mesh;
+  mat: THREE.MeshBasicMaterial;
+  life: number;
+  baseY: number;
+}
+const HEAL_GLOW_LIFE = 0.9;
+
 export type UnitEffects = ReturnType<typeof createUnitEffects>;
 
 /** Order pings, impact chips, hit-flashes and melee slash arcs. */
@@ -186,6 +194,42 @@ export function createUnitEffects({ group }: UnitWorld) {
     s.life = s.maxLife;
   };
 
+  // Pooled green crosses that rise from whoever is being healed
+  const crossShape = new THREE.Shape(
+    [[-1, -3], [1, -3], [1, -1], [3, -1], [3, 1], [1, 1], [1, 3], [-1, 3], [-1, 1], [-3, 1], [-3, -1], [-1, -1]].map(
+      ([x, y]) => new THREE.Vector2(x * 0.1, y * 0.1)
+    )
+  );
+  const crossGeom = new THREE.ExtrudeGeometry(crossShape, { depth: 0.12, bevelEnabled: false }).translate(0, 0, -0.06);
+  const healGlows: HealGlow[] = [];
+  for (let i = 0; i < 24; i++) {
+    const mat = new THREE.MeshBasicMaterial({
+      color: new THREE.Color('#6dff9c'),
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+      toneMapped: false,
+    });
+    const mesh = new THREE.Mesh(crossGeom, mat);
+    mesh.visible = false;
+    mesh.renderOrder = 9;
+    group.add(mesh);
+    healGlows.push({ mesh, mat, life: 0, baseY: 0 });
+  }
+  let healCursor = 0;
+  const spawnHealGlow = (x: number, y: number, z: number) => {
+    for (let k = 0; k < 2; k++) {
+      const g = healGlows[healCursor];
+      healCursor = (healCursor + 1) % healGlows.length;
+      const ang = Math.random() * Math.PI * 2;
+      g.baseY = y + 1.5 + k * 0.7;
+      g.mesh.position.set(x + Math.cos(ang) * 0.7, g.baseY, z + Math.sin(ang) * 0.7);
+      g.mesh.rotation.y = ang;
+      g.life = HEAL_GLOW_LIFE;
+      g.mesh.visible = true;
+    }
+  };
+
   const showPing = (color: string, x: number, y: number, z: number) => {
     pingMat.color.set(color);
     pingRing.position.set(x, y, z);
@@ -232,6 +276,16 @@ export function createUnitEffects({ group }: UnitWorld) {
       f.mat.opacity = (1 - t) * (1 - t) * 0.88;
     }
 
+    for (const g of healGlows) {
+      if (g.life <= 0) continue;
+      g.life -= dt;
+      const t = Math.min(1, 1 - g.life / HEAL_GLOW_LIFE);
+      g.mesh.visible = t < 1;
+      g.mesh.position.y = g.baseY + t * 1.6;
+      g.mesh.rotation.y += dt * 2.5;
+      g.mat.opacity = Math.min(1, (1 - t) * 1.8);
+    }
+
     for (let i = 0; i < slashArcs.length; i++) {
       const s = slashArcs[i];
       if (s.life <= 0) continue;
@@ -247,5 +301,5 @@ export function createUnitEffects({ group }: UnitWorld) {
     }
   };
 
-  return { spawnImpactChips, spawnHitFlash, spawnSlashArc, showPing, update };
+  return { spawnImpactChips, spawnHitFlash, spawnSlashArc, spawnHealGlow, showPing, update };
 }

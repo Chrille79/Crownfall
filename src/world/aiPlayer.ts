@@ -43,11 +43,15 @@ const EARLY_WORKERS = 8; // Before the barracks stands
 const MAX_WORKERS = 12;
 const MAX_FOOD = 48;
 const MAX_TOWERS = 2;
+const MAX_PRIESTS = 2;
+const SOLDIERS_PER_PRIEST = 4;
 const EXPAND_GOLD = 260; // Income is outgrowing the training buildings: build one more
 const MAX_TRAINING_BUILDINGS = 2; // Of each kind
 const BASE_THREAT_RANGE = 26;
 
 type Point = { x: number; z: number };
+
+const isSoldier = (u: GameUnit) => u.unitType !== 'worker' && u.unitType !== 'priest';
 
 const dist = (a: Point, b: Point) => Math.hypot(a.x - b.x, a.z - b.z);
 
@@ -153,19 +157,20 @@ export function createAiPlayer(
   };
 
   /** The building to save up for right now, or null if nothing is needed. */
-  const nextBuilding = (workers: GameUnit[], army: GameUnit[]): BuildingKind | null => {
+  const nextBuilding = (workers: GameUnit[], soldiers: GameUnit[]): BuildingKind | null => {
     if (base.lumberMill?.destroyed && liveSites('lumbermill').length === 0) return 'lumbermill';
     const hasBarracks = liveSites('barracks').length > 0;
     if (!hasBarracks && workers.length >= 6) return 'barracks';
     if (foodCapacity < MAX_FOOD && foodUsed() + 3 > foodCapacity) return 'farm';
-    if (hasBarracks && army.length >= 2 && liveSites('archeryrange').length === 0) return 'archeryrange';
+    if (hasBarracks && soldiers.length >= 2 && liveSites('archeryrange').length === 0) return 'archeryrange';
     if (hasBarracks && resources.gold > EXPAND_GOLD) {
       const fewest = (['barracks', 'archeryrange'] as const).reduce((a, b) =>
         liveSites(b).length < liveSites(a).length ? b : a
       );
       if (liveSites(fewest).length < MAX_TRAINING_BUILDINGS) return fewest;
     }
-    if (hasBarracks && army.length >= 4 && liveSites('tower').length < MAX_TOWERS) return 'tower';
+    if (hasCompleted('archeryrange') && soldiers.length >= SOLDIERS_PER_PRIEST && liveSites('church').length === 0) return 'church';
+    if (hasBarracks && soldiers.length >= 4 && liveSites('tower').length < MAX_TOWERS) return 'tower';
     return null;
   };
 
@@ -223,12 +228,15 @@ export function createAiPlayer(
     if (keepQueue && workers.length < workerGoal) training.enqueue(keepQueue.building);
 
     // Never spend the wood that an essential building is waiting for
-    const reserved = wanted && wanted !== 'tower' ? BUILDING_BLUEPRINTS[wanted].woodCost : 0;
+    const reserved = wanted && wanted !== 'tower' && wanted !== 'church' ? BUILDING_BLUEPRINTS[wanted].woodCost : 0;
     const count = (type: UnitType) =>
       army.filter((u) => u.unitType === type).length +
       training.getQueues().reduce((n, q) => n + (q.unitType === type ? q.count : 0), 0);
+    const priestQueue = idle.find((q) => q.unitType === 'priest');
+    const priestGoal = Math.min(MAX_PRIESTS, Math.floor((count('knight') + count('archer')) / SOLDIERS_PER_PRIEST));
+    if (priestQueue && count('priest') < priestGoal) training.enqueue(priestQueue.building);
     const soldiers = idle
-      .filter((q) => q.unitType !== 'worker')
+      .filter((q) => q.unitType === 'knight' || q.unitType === 'archer')
       .sort((a, b) => count(a.unitType) - count(b.unitType));
     for (const { unitType, building } of soldiers) {
       const other: UnitType = unitType === 'knight' ? 'archer' : 'knight';
@@ -271,6 +279,14 @@ export function createAiPlayer(
     });
   };
 
+  /** Priests keep to the soldiers they belong to, on the side away from `front`. */
+  const escort = (priests: GameUnit[], soldiers: GameUnit[], front: Point) => {
+    const center = centerOf(soldiers);
+    const d = dist(center, front) || 1;
+    const behind = { x: center.x + ((center.x - front.x) / d) * 5, z: center.z + ((center.z - front.z) / d) * 5 };
+    sendTo(priests.filter((u) => units.isStandingIdle(u) && dist(u.pos, center) > 9), behind, 1.5);
+  };
+
   const findThreat = (foes: GameUnit[], own: GameUnit[]): GameUnit | null => {
     const ownBuildings = buildings.buildings.filter((b) => b.team === 'red' && !b.destroyed);
     const threats = foes.filter(
@@ -278,7 +294,7 @@ export function createAiPlayer(
         ownBuildings.some((b) => dist(b, f.pos) < BASE_THREAT_RANGE) ||
         own.some((u) => u.unitType === 'worker' && dist(u.pos, f.pos) < 12)
     );
-    const soldiers = threats.filter((f) => f.unitType !== 'worker');
+    const soldiers = threats.filter(isSoldier);
     return nearest(keep, soldiers.length > 0 ? soldiers : threats, (f) => f.pos);
   };
 
@@ -292,28 +308,39 @@ export function createAiPlayer(
   const manageAttack = (foes: GameUnit[]) => {
     const group = [...wave].filter((u) => u.alive);
     wave = new Set(group);
-    if (group.length === 0) return endAttack();
-
-    const center = centerOf(group);
-    const target = attackTarget(center);
-    if (!target) return endAttack();
-
-    // Outmatched: save what is left for the next wave
-    const defenders = foes.filter((f) => f.unitType !== 'worker' && dist(f.pos, center) < 30);
-    if (group.length <= launchSize * 0.6 && strength(group) < strength(defenders) * 0.5) {
+    const soldiers = group.filter(isSoldier);
+    if (soldiers.length === 0) {
       sendTo(group, rally, 4);
       return endAttack();
     }
 
-    for (const u of group) {
+    const center = centerOf(soldiers);
+    const target = attackTarget(center);
+    if (!target) return endAttack();
+
+    // Outmatched: save what is left for the next wave
+    const defenders = foes.filter((f) => isSoldier(f) && dist(f.pos, center) < 30);
+    if (soldiers.length <= launchSize * 0.6 && strength(group) < strength(defenders) * 0.5) {
+      sendTo(group, rally, 4);
+      return endAttack();
+    }
+
+    const enemyPriests = foes.filter((f) => f.unitType === 'priest');
+    for (const u of soldiers) {
       // Soldiers in the face come before walls
       if (u.task === 'attack_building') {
         const foe = nearest(u.pos, defenders, (f) => f.pos, 10);
         if (foe && nav.isReachable(u.pos.x, u.pos.z, foe.pos.x, foe.pos.z)) units.orderAttackUnit(u, foe);
       }
+      // Archers pick off priests first, but don't run past the front line for it
+      if (u.unitType === 'archer' && u.task === 'attack_unit' && u.targetEnemyUnit?.unitType !== 'priest') {
+        const priest = nearest(u.pos, enemyPriests, (f) => f.pos, u.attackRange);
+        if (priest) units.orderAttackUnit(u, priest);
+      }
     }
     // Whoever has nothing left to fight moves on together
-    sendTo(group.filter(units.isStandingIdle), target, target.radius + 4);
+    sendTo(soldiers.filter(units.isStandingIdle), target, target.radius + 4);
+    escort(group.filter((u) => u.unitType === 'priest'), soldiers, target);
   };
 
   const manageArmy = (army: GameUnit[], own: GameUnit[]) => {
@@ -322,10 +349,13 @@ export function createAiPlayer(
 
     const reserve = army.filter((u) => !wave.has(u));
     if (reserve.length === 0) return;
+    const soldiers = reserve.filter(isSoldier);
+    const priests = reserve.filter((u) => u.unitType === 'priest');
 
     const threat = findThreat(foes, own);
     if (threat) {
-      for (const u of reserve) {
+      if (soldiers.length > 0) escort(priests, soldiers, threat.pos);
+      for (const u of soldiers) {
         const busy = u.task === 'attack_unit' && u.targetEnemyUnit?.alive;
         if (!busy && nav.isReachable(u.pos.x, u.pos.z, threat.pos.x, threat.pos.z)) units.orderAttackUnit(u, threat);
       }
@@ -333,19 +363,20 @@ export function createAiPlayer(
     }
 
     // Don't drag out a won game by gathering a full wave against somebody who can't fight back
-    const undefended = wavesLaunched > 0 && foes.every((f) => f.unitType === 'worker');
+    const undefended = wavesLaunched > 0 && !foes.some(isSoldier);
     const maxSize = undefended ? FINISHING_WAVE_SIZE : MAX_WAVE_SIZE;
     const wantedSize = Math.min(maxSize, FIRST_WAVE_SIZE + wavesLaunched * WAVE_GROWTH);
     // A stalled economy must not mean eternal peace: attack with less if it takes too long
     const patience = Math.max(0, clock - nextAttackAt - 60) / 30;
-    const ready = clock >= nextAttackAt && reserve.length >= Math.max(3, wantedSize - patience);
+    const ready = clock >= nextAttackAt && soldiers.length >= Math.max(3, wantedSize - patience);
     if (wave.size === 0 && ready) {
       const target = attackTarget(rally);
       if (!target) return;
       wave = new Set(reserve);
-      launchSize = reserve.length;
+      launchSize = soldiers.length;
       wavesLaunched++;
-      sendTo(reserve, target, target.radius + 4);
+      sendTo(soldiers, target, target.radius + 4);
+      escort(priests, soldiers, target);
       return;
     }
 
@@ -373,7 +404,7 @@ export function createAiPlayer(
       const own = units.getTeamUnits('red');
       const workers = own.filter((u) => u.unitType === 'worker');
       const army = own.filter((u) => u.unitType !== 'worker' && !u.garrison);
-      const wanted = nextBuilding(workers, army);
+      const wanted = nextBuilding(workers, army.filter(isSoldier));
       manageBuildings(workers, wanted);
       manageWorkers(workers, wanted);
       manageTraining(workers, army, wanted);

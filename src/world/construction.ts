@@ -8,7 +8,7 @@ import type { AnimatedPart } from './propsAndBuildings';
 import type { UnitTeam } from './units/types';
 import type { WorldMapData } from './worldMap';
 
-export type BuildingKind = 'farm' | 'barracks' | 'archeryrange' | 'tower' | 'lumbermill';
+export type BuildingKind = 'farm' | 'barracks' | 'archeryrange' | 'church' | 'tower' | 'lumbermill';
 
 export interface BuildingBlueprint {
   kind: BuildingKind;
@@ -67,6 +67,20 @@ export const BUILDING_BLUEPRINTS: Record<BuildingKind, BuildingBlueprint> = {
     visionRadius: 18,
     foodBonus: BUILDING_STATS.archeryrange.foodBonus,
     desc: 'Tränar Bågskyttar',
+  },
+  church: {
+    kind: 'church',
+    name: 'Kyrka',
+    icon: '⛪',
+    asset: 'buildings/blue/building_church_blue.gltf',
+    scale: 3.65,
+    woodCost: 60,
+    stoneCost: 60,
+    maxHp: BUILDING_STATS.church.maxHp,
+    buildTimeSec: 5.5,
+    visionRadius: 18,
+    foodBonus: BUILDING_STATS.church.foodBonus,
+    desc: 'Tränar Präster',
   },
   tower: {
     kind: 'tower',

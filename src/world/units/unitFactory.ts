@@ -26,7 +26,10 @@ interface SwatchRect {
   row: number;
   subY0?: number;
   subY1?: number;
+  gradient?: [string, string, string]; // Instead of the team's colours
 }
+
+const PRIEST_ROBE: SwatchRect['gradient'] = ['#fffaf0', '#e6dcc6', '#a99a80'];
 
 const CLOTHING_SWATCHES: Record<UnitType, SwatchRect[]> = {
   // Knight: cape & chest crest (c0r1) + round shield quarters & sword gem (c2r2)
@@ -45,6 +48,20 @@ const CLOTHING_SWATCHES: Record<UnitType, SwatchRect[]> = {
     { col: 5, row: 1 },
     { col: 6, row: 1 },
   ],
+  // Mage/Priest: hat (c1r1) & cape (c2r1) in team colours, robe (c0r1, c7r1) in white
+  priest: [
+    { col: 1, row: 1 },
+    { col: 2, row: 1 },
+    { col: 0, row: 1, gradient: PRIEST_ROBE },
+    { col: 7, row: 1, gradient: PRIEST_ROBE },
+  ],
+};
+
+const UNIT_STATS: Record<UnitType, { maxHp: Record<UnitTeam, number>; damage: Record<UnitTeam, number>; range: number; interval: number }> = {
+  worker: { maxHp: { blue: 80, red: 80 }, damage: { blue: 10, red: 10 }, range: 2.6, interval: 0.95 },
+  knight: { maxHp: { blue: 180, red: 170 }, damage: { blue: 24, red: 22 }, range: 2.6, interval: 0.95 },
+  archer: { maxHp: { blue: 100, red: 105 }, damage: { blue: 16, red: 16 }, range: 16.5, interval: 1.15 },
+  priest: { maxHp: { blue: 70, red: 70 }, damage: { blue: 0, red: 0 }, range: 7, interval: 1 }, // Range and pace of healing
 };
 
 function createTeamSwappedTexture(
@@ -65,11 +82,11 @@ function createTeamSwappedTexture(
 
   ctx.drawImage(img as CanvasImageSource, 0, 0, w, h);
 
-  const [topCol, midCol, botCol] = FACTION_PALETTES[faction];
   const cellW = w / 8;
   const cellH = h / 4;
 
   for (const sw of CLOTHING_SWATCHES[unitType]) {
+    const [topCol, midCol, botCol] = sw.gradient ?? FACTION_PALETTES[faction];
     const x = Math.floor(sw.col * cellW);
     const y0 = Math.floor((sw.row + (sw.subY0 ?? 0)) * cellH);
     const y1 = Math.ceil((sw.row + (sw.subY1 ?? 1)) * cellH);
@@ -254,7 +271,9 @@ export function createUnitFactory(world: UnitWorld) {
         ? assets.knightGltf.scene
         : unitType === 'archer'
           ? assets.rangerGltf.scene
-          : assets.workerGltf.scene;
+          : unitType === 'priest'
+            ? assets.mageGltf.scene
+            : assets.workerGltf.scene;
 
     const charClone = SkeletonUtils.clone(srcScene);
     enhanceHierarchy(charClone, undefined, { unitType, faction: team });
@@ -327,6 +346,10 @@ export function createUnitFactory(world: UnitWorld) {
       enhanceHierarchy(bow, undefined, { unitType: 'archer', faction: team });
       bow.rotation.z = Math.PI; // The model's string side points forward in the hand slot
       if (handSlotL) (handSlotL as THREE.Object3D).add(bow);
+    } else if (unitType === 'priest') {
+      const staff = assets.staffGltf.scene.clone(true);
+      enhanceHierarchy(staff);
+      if (handSlotR) (handSlotR as THREE.Object3D).add(staff);
     }
 
     const selectionRingMat = new THREE.MeshBasicMaterial({
@@ -360,6 +383,7 @@ export function createUnitFactory(world: UnitWorld) {
       pickup: mixer.clipAction(assets.pickupClip),
       melee: mixer.clipAction(assets.meleeClip),
       bow: mixer.clipAction(assets.bowClip),
+      heal: mixer.clipAction(assets.healClip),
       death: mixer.clipAction(assets.deathClip),
     };
     actions.idle.setLoop(THREE.LoopRepeat, Infinity);
@@ -371,6 +395,7 @@ export function createUnitFactory(world: UnitWorld) {
     actions.hammer.setLoop(THREE.LoopRepeat, Infinity);
     actions.melee.setLoop(THREE.LoopRepeat, Infinity);
     actions.bow.setLoop(THREE.LoopRepeat, Infinity);
+    actions.heal.setLoop(THREE.LoopRepeat, Infinity);
     actions.pickup.setLoop(THREE.LoopOnce, 1);
     actions.pickup.clampWhenFinished = true;
     actions.death.setLoop(THREE.LoopOnce, 1);
@@ -384,26 +409,7 @@ export function createUnitFactory(world: UnitWorld) {
     unitRoot.position.copy(startPos);
     unitRoot.rotation.y = yaw;
 
-    const maxHp =
-      unitType === 'knight'
-        ? team === 'blue'
-          ? 180
-          : 170
-        : unitType === 'archer'
-          ? team === 'blue'
-            ? 100
-            : 105
-          : 80;
-    const attackDamage =
-      unitType === 'knight'
-        ? team === 'blue'
-          ? 24
-          : 22
-        : unitType === 'archer'
-          ? 16
-          : 10;
-    const attackRange = unitType === 'archer' ? 16.5 : 2.6;
-    const attackInterval = unitType === 'archer' ? 1.15 : 0.95;
+    const stats = UNIT_STATS[unitType];
 
     const unit: GameUnit = {
       id,
@@ -411,11 +417,11 @@ export function createUnitFactory(world: UnitWorld) {
       garrison,
       unitType,
       foodCost: garrison ? 0 : UNIT_COSTS[unitType].food,
-      hp: maxHp,
-      maxHp,
-      attackDamage,
-      attackRange,
-      attackInterval,
+      hp: stats.maxHp[team],
+      maxHp: stats.maxHp[team],
+      attackDamage: stats.damage[team],
+      attackRange: stats.range,
+      attackInterval: stats.interval,
       attackCooldown: 0.25,
       alive: true,
       deathTimer: 0,
@@ -453,6 +459,8 @@ export function createUnitFactory(world: UnitWorld) {
       targetSite: null,
       targetEnemyUnit: null,
       targetEnemyBuilding: null,
+      targetPatient: null,
+      healOrdered: false,
       pendingLog: null,
       pickupTimer: 0,
       miningHits: 0,

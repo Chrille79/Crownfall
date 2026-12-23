@@ -21,7 +21,13 @@ export function createUnitSelection(world: UnitWorld) {
       totalBlue++;
       if (u.selected) selCount++;
       const activeCol =
-        u.unitType === 'knight' ? '#60a5fa' : u.unitType === 'archer' ? '#34d399' : '#47c8ff';
+        u.unitType === 'knight'
+          ? '#60a5fa'
+          : u.unitType === 'archer'
+            ? '#34d399'
+            : u.unitType === 'priest'
+              ? '#fde68a'
+              : '#47c8ff';
       u.selectionRingMat.color.set(u.selected ? activeCol : '#94a3b8');
       u.selectionRingMat.opacity = u.selected ? 0.92 : 0.28;
     }

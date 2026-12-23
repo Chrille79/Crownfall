@@ -13,6 +13,7 @@ export type SoundEvent =
   | 'arrowHit'
   | 'siegeHit'
   | 'buildingDestroyed'
+  | 'heal'
   | 'unitDeath'
   | 'buildPlace'
   | 'buildDone'
@@ -196,6 +197,14 @@ const SOUND_SPECS: Record<SoundEvent, SoundSpec> = {
     pitchMax: 1.12,
     cooldownMs: 65,
     maxDist: 95,
+  },
+  heal: {
+    files: ['assets/audio/kenney/impactBell_heavy_000.ogg', 'assets/audio/kenney/impactBell_heavy_001.ogg'],
+    volume: 0.12,
+    pitchMin: 1.9,
+    pitchMax: 2.2,
+    cooldownMs: 900,
+    maxDist: 60,
   },
   siegeHit: {
     files: [

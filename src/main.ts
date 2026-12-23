@@ -197,7 +197,7 @@ async function bootstrap() {
   };
 
   // ---- Training queues. With a building selected the panel is about that one, otherwise about all of them.
-  const TRAINED_IN: Record<UnitType, string> = { worker: 'Slottet', knight: 'en Kasern', archer: 'en Skyttebana' };
+  const TRAINED_IN: Record<UnitType, string> = { worker: 'Slottet', knight: 'en Kasern', archer: 'en Skyttebana', priest: 'en Kyrka' };
   let selectedBuilding: EnemyBuilding | null = null;
   const buildingRing = new THREE.Mesh(
     new THREE.RingGeometry(0.94, 1, 48).rotateX(-Math.PI / 2),
