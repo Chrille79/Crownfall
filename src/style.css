@@ -7,6 +7,7 @@
   --text-muted: #a4b0c2;
   --gold: #e6c278;
   --accent-blue: #4e95e8;
+  --perf-bar-h: 22px;
 }
 
 * {
@@ -110,10 +111,47 @@ body,
   color: var(--text-muted);
 }
 
+/* Performance strip along the top edge */
+#perf-bar {
+  position: fixed;
+  inset: 0 0 auto 0;
+  z-index: 16;
+  height: var(--perf-bar-h);
+  padding: 0 12px;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  overflow: hidden;
+  white-space: nowrap;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+  background: rgba(8, 12, 18, 0.55);
+}
+
+.perf-item b {
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.perf-item b.warn {
+  color: #fde047;
+}
+
+.perf-item b.bad {
+  color: #fca5a5;
+}
+
+.perf-item:last-child {
+  margin-left: auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 /* Title badge */
 #title-badge {
   position: fixed;
-  top: 16px;
+  top: calc(var(--perf-bar-h) + 10px);
   left: 18px;
   z-index: 15;
   padding: 10px 16px;
@@ -143,7 +181,7 @@ body,
 /* Top-Center Warcraft III Resource Bar */
 #resource-bar {
   position: fixed;
-  top: 16px;
+  top: calc(var(--perf-bar-h) + 10px);
   left: 50%;
   transform: translateX(-50%);
   z-index: 15;
@@ -335,7 +373,7 @@ body,
 /* HUD Panel */
 #hud-panel {
   position: fixed;
-  top: 16px;
+  top: calc(var(--perf-bar-h) + 10px);
   right: 18px;
   z-index: 15;
   width: 242px;
@@ -452,16 +490,6 @@ body,
   cursor: pointer;
 }
 
-.hud-footer {
-  padding-top: 8px;
-  border-top: 1px solid rgba(255, 255, 255, 0.08);
-  font-size: 11px;
-  color: var(--text-muted);
-  display: flex;
-  justify-content: space-between;
-  font-variant-numeric: tabular-nums;
-}
-
 /* RTS Minimap (bottom-left) */
 #minimap-wrap {
   position: fixed;
@@ -498,7 +526,7 @@ body,
 /* Placement status banner */
 #placement-banner {
   position: fixed;
-  top: 66px;
+  top: calc(var(--perf-bar-h) + 66px);
   left: 50%;
   transform: translateX(-50%);
   z-index: 16;
@@ -515,7 +543,7 @@ body,
 
 #alert-banner {
   position: fixed;
-  top: 104px;
+  top: calc(var(--perf-bar-h) + 104px);
   left: 50%;
   transform: translateX(-50%);
   z-index: 16;

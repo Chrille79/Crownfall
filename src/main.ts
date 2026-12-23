@@ -8,6 +8,7 @@ import { ao } from 'three/examples/jsm/tsl/display/GTAONode.js';
 import { soundManager } from './audio/soundManager';
 import { createRTSCamera } from './controls/rtsCamera';
 import { createMinimap } from './ui/minimap';
+import { createPerfBar } from './ui/perfBar';
 import { type AiPlayer, createAiPlayer } from './world/aiPlayer';
 import { createAssetBank } from './world/assets';
 import { TimeOfDayPreset, buildAtmosphere } from './world/atmosphere';
@@ -77,7 +78,6 @@ async function bootstrap() {
   const loadingOverlay = document.getElementById('loading-overlay') as HTMLDivElement;
   const loadingFill = document.getElementById('loading-bar-fill') as HTMLDivElement;
   const loadingStatus = document.getElementById('loading-status') as HTMLParagraphElement;
-  const fpsCounter = document.getElementById('fps-counter') as HTMLDivElement;
   const mapSubtitleEl = document.getElementById('map-subtitle') as HTMLDivElement;
   const minimapLabelEl = document.getElementById('minimap-label') as HTMLDivElement;
   const minimapCanvas = document.getElementById('minimap-canvas') as HTMLCanvasElement;
@@ -221,6 +221,7 @@ async function bootstrap() {
     canvas,
     antialias: true,
     powerPreference: 'high-performance',
+    trackTimestamp: true, // GPU time in the performance bar
   });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
   renderer.setSize(window.innerWidth, window.innerHeight);
@@ -938,11 +939,11 @@ async function bootstrap() {
   // 7. Main Animation Loop
   let lastTime = performance.now();
   let elapsed = 0;
-  let frameCount = 0;
-  let fpsTimer = 0;
+  const perfBar = createPerfBar(document.getElementById('perf-bar') as HTMLDivElement, renderer, backendLabel);
 
   const tick = (now: number) => {
     requestAnimationFrame(tick);
+    perfBar.beginFrame(now);
     const dt = Math.min(0.05, (now - lastTime) / 1000);
     lastTime = now;
     elapsed += dt;
@@ -1036,15 +1037,7 @@ async function bootstrap() {
 
     postProcessing.render();
 
-    frameCount++;
-    fpsTimer += dt;
-    if (fpsTimer >= 0.4) {
-      const fps = Math.round(frameCount / fpsTimer);
-      const sz = activeRuntime?.map.mapSize ?? 220;
-      fpsCounter.textContent = `${fps} FPS · ${backendLabel} · ${sz}×${sz} m`;
-      frameCount = 0;
-      fpsTimer = 0;
-    }
+    perfBar.endFrame();
   };
 
   requestAnimationFrame(tick);
