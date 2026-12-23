@@ -253,6 +253,16 @@ export async function buildUnitSystem(deps: UnitSystemDeps): Promise<UnitSystem>
           u.root.visible = visible;
 
           if (visible) {
+            if (u.hitFlashTimer > 0) {
+              u.hitFlashTimer = Math.max(0, u.hitFlashTimer - dt);
+              const baseSc = BASE_UNIT_SCALE * world.scaleMultiplier * (u.unitType === 'knight' ? 1.08 : 1.0);
+              const punch = u.hitFlashTimer / 0.15;
+              u.charObj.scale.set(
+                baseSc * (1 + punch * 0.14),
+                baseSc * (1 - punch * 0.08),
+                baseSc * (1 + punch * 0.14)
+              );
+            }
             u.selectionRing.scale.setScalar(
               world.scaleMultiplier * (1.0 + Math.sin(elapsed * 4.5 + i) * 0.045)
             );

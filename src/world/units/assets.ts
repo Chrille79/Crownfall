@@ -28,6 +28,7 @@ export interface CharacterAssets {
   arrowGltf: GLTF;
   idleClip: THREE.AnimationClip;
   walkClip: THREE.AnimationClip;
+  carryWalkClip: THREE.AnimationClip;
   runClip: THREE.AnimationClip;
   chopClip: THREE.AnimationClip;
   pickaxeClip: THREE.AnimationClip;
@@ -75,6 +76,25 @@ export function loadCharacterAssets(): Promise<CharacterAssets> {
       ]) => {
         const findClip = (clips: THREE.AnimationClip[], name: string) =>
           clips.find((c) => c.name === name) ?? clips[0];
+        const walkClip = findClip(moveGltf.animations, 'Walking_A');
+        const holdingClip = findClip(toolsGltf.animations, 'Holding_A');
+        // Compose a genuine KayKit two-handed carry-walk clip:
+        // Walking_A lower body/hips/spine/head + Holding_A outstretched arms & hands!
+        const isArmTrack = (trackName: string) =>
+          /(upperarm|lowerarm|wrist|hand|handslot)[._]?(l|r)\./i.test(trackName);
+        const carryTracks: THREE.KeyframeTrack[] = [
+          ...walkClip.tracks.filter((t) => !isArmTrack(t.name)).map((t) => t.clone()),
+          ...holdingClip.tracks.filter((t) => isArmTrack(t.name)).map((t) => {
+            const c = t.clone();
+            if (holdingClip.duration > 0.01 && walkClip.duration > 0.01) {
+              const scale = walkClip.duration / holdingClip.duration;
+              for (let i = 0; i < c.times.length; i++) c.times[i] *= scale;
+            }
+            return c;
+          }),
+        ];
+        const carryWalkClip = new THREE.AnimationClip('CarryWalk', walkClip.duration, carryTracks);
+
         return {
           workerGltf,
           knightGltf,
@@ -85,7 +105,8 @@ export function loadCharacterAssets(): Promise<CharacterAssets> {
           bowGltf,
           arrowGltf,
           idleClip: findClip(generalGltf.animations, 'Idle_A'),
-          walkClip: findClip(moveGltf.animations, 'Walking_A'),
+          walkClip,
+          carryWalkClip,
           runClip: findClip(moveGltf.animations, 'Running_A'),
           chopClip: findClip(toolsGltf.animations, 'Chopping'),
           pickaxeClip: findClip(toolsGltf.animations, 'Pickaxing'),

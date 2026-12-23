@@ -360,6 +360,21 @@ async function bootstrap() {
       if (nav.onTreeFelled(felledTree.x, felledTree.z)) {
         minimap.refreshTerrain();
       }
+      const rt = activeRuntime;
+      window.setTimeout(() => {
+        if (!rt || activeRuntime !== rt) return;
+        const vis = rt.fogOfWar.isEnabled() ? rt.fogOfWar.getVisibilityAt(felledTree.x, felledTree.z).visible : 1;
+        if (vis > 0.35) {
+          rt.effects.spawnTreeFallBurst(
+            felledTree.x,
+            felledTree.y,
+            felledTree.z,
+            felledTree.fallDirX,
+            felledTree.fallDirZ,
+            felledTree.kind
+          );
+        }
+      }, 420);
     });
     const isWithin = (o: { x: number; z: number }, x: number, z: number, dist: number) =>
       Math.hypot(o.x - x, o.z - z) < dist;
@@ -391,6 +406,7 @@ async function bootstrap() {
         }
         const msg = bp.foodBonus > 0 ? `${bp.name} klar! +${bp.foodBonus} 🌾` : `${bp.name} klar!`;
         spawnFloatingPopup(msg, '#86efac', new THREE.Vector3(site.x, site.y + 4.0, site.z));
+        activeRuntime?.effects.spawnBuildCompleteBurst(site.x, site.y, site.z, 2.7);
         soundManager.playAt('buildDone', site.x, site.z);
         refreshEconomyUI();
       }
@@ -410,7 +426,15 @@ async function bootstrap() {
         worldProps.animatedParts,
         isObstructed,
         (x, z) => nav.isReachable(redBase.keepDropoffPos.x, redBase.keepDropoffPos.z, x, z),
-        (_site, bp) => ai?.addFoodCapacity(bp.foodBonus)
+        (site, bp) => {
+          ai?.addFoodCapacity(bp.foodBonus);
+          if (activeRuntime) {
+            const vis = activeRuntime.fogOfWar.isEnabled()
+              ? activeRuntime.fogOfWar.getVisibilityAt(site.x, site.z).visible
+              : 1;
+            if (vis > 0.35) activeRuntime.effects.spawnBuildCompleteBurst(site.x, site.y, site.z, 2.7);
+          }
+        }
       );
       root.add(redConstruction.group);
       constructions.push(redConstruction);
@@ -451,6 +475,19 @@ async function bootstrap() {
       },
       onBuildingDestroyed: (destroyedBldg) => {
         for (const c of constructions) c.handleDestroyed(destroyedBldg);
+        if (activeRuntime) {
+          const vis = activeRuntime.fogOfWar.isEnabled()
+            ? activeRuntime.fogOfWar.getVisibilityAt(destroyedBldg.x, destroyedBldg.z).visible
+            : 1;
+          if (vis > 0.35) {
+            activeRuntime.effects.spawnBuildingCollapseBurst(
+              destroyedBldg.x,
+              destroyedBldg.y,
+              destroyedBldg.z,
+              destroyedBldg.radius
+            );
+          }
+        }
         if (destroyedBldg.team === 'blue') {
           ai?.addResource('gold', destroyedBldg.bountyGold);
           fogOfWar.removeStaticVisionAt(destroyedBldg.x, destroyedBldg.z);
@@ -1025,7 +1062,13 @@ async function bootstrap() {
       const unitPositions = activeRuntime.units.getPositions();
       activeRuntime.fogOfWar.setDynamicVisionPositions(unitPositions);
       activeRuntime.fogOfWar.update(dt);
-      activeRuntime.effects.update(dt, elapsed, cur.nightFactor, fowQuery);
+      activeRuntime.effects.update(
+        dt,
+        elapsed,
+        cur.nightFactor,
+        fowQuery,
+        activeRuntime.enemyBuildings.buildings
+      );
 
       // Sync projected 3D HP bars cleanly (reuses DOM nodes by ID for zero GC churn!)
       const bars = activeRuntime.units.getHpBars(fowQuery);

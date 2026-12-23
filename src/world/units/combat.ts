@@ -10,6 +10,7 @@ import { SOLDIER_SPEED, WALK_SPEED, type UnitWorld } from './world';
 
 interface ArrowProjectile {
   mesh: THREE.Object3D;
+  trailMeshes: THREE.Mesh[];
   start: THREE.Vector3;
   end: THREE.Vector3;
   elapsed: number;
@@ -27,12 +28,32 @@ export type UnitCombat = ReturnType<typeof createUnitCombat>;
 export function createUnitCombat(
   world: UnitWorld,
   { enhanceHierarchy, switchUnitAnim, syncCarriedVisuals }: UnitFactory,
-  { spawnImpactChips }: UnitEffects,
+  { spawnImpactChips, spawnHitFlash, spawnSlashArc }: UnitEffects,
   { refreshSelectionRings }: UnitSelection,
   { assignUnitPath, clearUnitTargets, faceToward, findStandPoint, followPath, stopMoving }: UnitMovement
 ) {
   const { assets, enemyBuildings, getUnitRadius, group, nav, treeManager, units } = world;
   const { onAttacked, onBuildingDestroyed, onUnitKilled } = world;
+
+  // Shared tapered glowing arrow-trail streak geometry & team-tinted additive materials
+  const trailGeom = new THREE.CylinderGeometry(0.022, 0.082, 0.72, 5);
+  trailGeom.rotateX(Math.PI / 2);
+  const trailMatBlue = new THREE.MeshBasicMaterial({
+    color: new THREE.Color('#fff2b8'),
+    transparent: true,
+    opacity: 0.72,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    toneMapped: false,
+  });
+  const trailMatRed = new THREE.MeshBasicMaterial({
+    color: new THREE.Color('#ff9b42'),
+    transparent: true,
+    opacity: 0.74,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    toneMapped: false,
+  });
 
   // Active flying arrows
   const arrows: ArrowProjectile[] = [];
@@ -45,16 +66,29 @@ export function createUnitCombat(
     targetBuilding: EnemyBuilding | null
   ) => {
     const arrowMesh = assets.arrowGltf.scene.clone(true);
-    enhanceHierarchy(arrowMesh);
+    enhanceHierarchy(arrowMesh, undefined, { unitType: 'archer', faction: attackerTeam });
     arrowMesh.scale.setScalar(1.6);
     arrowMesh.position.copy(from);
     group.add(arrowMesh);
+
+    const trailMat = attackerTeam === 'blue' ? trailMatBlue : trailMatRed;
+    const trailMeshes: THREE.Mesh[] = [];
+    const trailScales = [1.0, 0.72, 0.44];
+    for (let k = 0; k < trailScales.length; k++) {
+      const seg = new THREE.Mesh(trailGeom, trailMat);
+      seg.position.copy(from);
+      seg.scale.set(trailScales[k], trailScales[k], trailScales[k] * 1.15);
+      seg.renderOrder = 8;
+      group.add(seg);
+      trailMeshes.push(seg);
+    }
 
     const dist = from.distanceTo(to);
     const duration = Math.max(0.18, Math.min(0.85, dist / 28));
     soundManager.playAt('bowShoot', from.x, from.z);
     arrows.push({
       mesh: arrowMesh,
+      trailMeshes,
       start: from.clone(),
       end: to.clone(),
       elapsed: 0,
@@ -71,7 +105,18 @@ export function createUnitCombat(
     if (!target.alive) return;
     onAttacked?.(target.team, target.pos.x, target.pos.z);
     target.hp = Math.max(0, target.hp - damage);
-    spawnImpactChips('blood', target.pos.x, target.pos.y, target.pos.z, 4, 0.75);
+    target.hitFlashTimer = 0.15;
+    if (target.root.visible) {
+      spawnHitFlash(
+        target.pos.x,
+        target.pos.y + 1.45,
+        target.pos.z,
+        source === 'arrow' ? '#fff3b8' : '#ffd8a8',
+        source === 'arrow' ? 0.95 : 1.15
+      );
+      spawnImpactChips('blood', target.pos.x, target.pos.y, target.pos.z, 4, 0.75);
+      spawnImpactChips('spark', target.pos.x, target.pos.y + 0.3, target.pos.z, 3, 0.85);
+    }
     soundManager.playAt(source === 'arrow' ? 'arrowHit' : 'meleeHit', target.pos.x, target.pos.z);
 
     if (target.hp <= 0) {
@@ -94,6 +139,15 @@ export function createUnitCombat(
     if (b.destroyed) return;
     onAttacked?.(b.team, b.x, b.z);
     const res = enemyBuildings.damageBuilding(b, damage);
+    if (!b.hidden) {
+      spawnHitFlash(
+        b.x + (Math.random() - 0.5) * b.radius * 0.6,
+        b.y + 2.2,
+        b.z + (Math.random() - 0.5) * b.radius * 0.6,
+        res.destroyedNow ? '#ff9d3b' : '#ffe49e',
+        res.destroyedNow ? 2.6 : 1.4
+      );
+    }
     spawnImpactChips(
       res.destroyedNow ? 'fire' : 'stone',
       b.x,
@@ -102,6 +156,9 @@ export function createUnitCombat(
       res.destroyedNow ? 18 : 5,
       res.destroyedNow ? 1.85 : 1.0
     );
+    if (!res.destroyedNow && !b.hidden) {
+      spawnImpactChips('spark', b.x, b.y + 1.8, b.z, 3, 1.1);
+    }
     if (res.destroyedNow) {
       soundManager.playAt('buildingDestroyed', b.x, b.z);
       window.setTimeout(() => soundManager.playAt('treeCreak', b.x, b.z, 0.9), 180);
@@ -244,6 +301,9 @@ export function createUnitCombat(
               );
             } else {
               soundManager.playAt('meleeSwing', u.pos.x, u.pos.z);
+              if (u.root.visible) {
+                spawnSlashArc(u.pos.x, u.pos.y, u.pos.z, u.yaw, u.team === 'blue' ? '#e6f6ff' : '#ffd4a3');
+              }
               applyDamageToUnit(foe, u.attackDamage, 'melee');
             }
           }
@@ -280,6 +340,9 @@ export function createUnitCombat(
               );
             } else {
               soundManager.playAt('meleeSwing', u.pos.x, u.pos.z);
+              if (u.root.visible) {
+                spawnSlashArc(u.pos.x, u.pos.y, u.pos.z, u.yaw, u.team === 'blue' ? '#e6f6ff' : '#ffd4a3');
+              }
               applyDamageToBuilding(b, u.attackDamage, 'melee');
             }
           }
@@ -307,6 +370,8 @@ export function createUnitCombat(
 
   const updateArrows = (dt: number) => {
     const nextArrowPos = new THREE.Vector3();
+    const trailPos = new THREE.Vector3();
+    const trailLook = new THREE.Vector3();
     for (let i = arrows.length - 1; i >= 0; i--) {
       const a = arrows[i];
       a.elapsed += dt;
@@ -325,8 +390,24 @@ export function createUnitCombat(
       posAt(Math.min(1, t + 0.05), nextArrowPos);
       a.mesh.lookAt(nextArrowPos);
 
+      // Analytical curved glowing streak trailing smoothly behind the arrow along its arc
+      for (let k = 0; k < a.trailMeshes.length; k++) {
+        const seg = a.trailMeshes[k];
+        const lagT = t - (k + 1) * 0.048;
+        if (lagT <= 0.01) {
+          seg.visible = false;
+        } else {
+          seg.visible = true;
+          posAt(lagT, trailPos);
+          posAt(Math.min(1, lagT + 0.04), trailLook);
+          seg.position.copy(trailPos);
+          seg.lookAt(trailLook);
+        }
+      }
+
       if (t >= 1) {
         group.remove(a.mesh);
+        for (let k = 0; k < a.trailMeshes.length; k++) group.remove(a.trailMeshes[k]);
         arrows.splice(i, 1);
         if (a.targetUnit && a.targetUnit.alive) {
           applyDamageToUnit(a.targetUnit, a.damage, 'arrow');

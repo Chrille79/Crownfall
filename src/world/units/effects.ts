@@ -9,9 +9,25 @@ interface ImpactChip {
   maxLife: number;
 }
 
+interface HitFlash {
+  mesh: THREE.Mesh;
+  mat: THREE.MeshBasicMaterial;
+  life: number;
+  maxLife: number;
+  baseScale: number;
+}
+
+interface SlashArc {
+  mesh: THREE.Mesh;
+  mat: THREE.MeshBasicMaterial;
+  life: number;
+  maxLife: number;
+  baseYaw: number;
+}
+
 export type UnitEffects = ReturnType<typeof createUnitEffects>;
 
-/** Order pings on the ground and chips flying from impacts. */
+/** Order pings, impact chips, hit-flashes and melee slash arcs. */
 export function createUnitEffects({ group }: UnitWorld) {
   const pingMat = new THREE.MeshBasicMaterial({
     color: new THREE.Color('#6ee7b7'),
@@ -28,7 +44,7 @@ export function createUnitEffects({ group }: UnitWorld) {
   let pingTimer = 0;
 
   const chipGeom = new THREE.BoxGeometry(0.15, 0.09, 0.22);
-  const chipMats: Record<'wood' | 'stone' | 'gold' | 'fire' | 'blood', THREE.MeshStandardMaterial> = {
+  const chipMats: Record<'wood' | 'stone' | 'gold' | 'fire' | 'blood' | 'spark', THREE.MeshStandardMaterial> = {
     wood: new THREE.MeshStandardMaterial({ color: new THREE.Color('#d8a15d'), roughness: 0.85 }),
     stone: new THREE.MeshStandardMaterial({ color: new THREE.Color('#9ea7b4'), roughness: 0.8 }),
     gold: new THREE.MeshStandardMaterial({
@@ -41,19 +57,25 @@ export function createUnitEffects({ group }: UnitWorld) {
     fire: new THREE.MeshStandardMaterial({
       color: new THREE.Color('#ff7b29'),
       emissive: new THREE.Color('#ff5500'),
-      emissiveIntensity: 0.7,
+      emissiveIntensity: 0.75,
       roughness: 0.4,
     }),
     blood: new THREE.MeshStandardMaterial({
       color: new THREE.Color('#ef4444'),
       emissive: new THREE.Color('#b91c1c'),
-      emissiveIntensity: 0.3,
+      emissiveIntensity: 0.35,
       roughness: 0.5,
+    }),
+    spark: new THREE.MeshStandardMaterial({
+      color: new THREE.Color('#fff5c0'),
+      emissive: new THREE.Color('#ffbe3b'),
+      emissiveIntensity: 1.4,
+      roughness: 0.2,
     }),
   };
 
   const chips: ImpactChip[] = [];
-  for (let i = 0; i < 64; i++) {
+  for (let i = 0; i < 84; i++) {
     const m = new THREE.Mesh(chipGeom, chipMats.wood);
     m.visible = false;
     m.castShadow = true;
@@ -68,7 +90,7 @@ export function createUnitEffects({ group }: UnitWorld) {
   }
   let chipCursor = 0;
   const spawnImpactChips = (
-    kind: 'wood' | 'stone' | 'gold' | 'fire' | 'blood',
+    kind: 'wood' | 'stone' | 'gold' | 'fire' | 'blood' | 'spark',
     originX: number,
     originY: number,
     originZ: number,
@@ -90,10 +112,78 @@ export function createUnitEffects({ group }: UnitWorld) {
       const spd = (1.8 + Math.random() * 2.8) * spreadScale;
       c.vel.set(Math.cos(ang) * spd, (2.7 + Math.random() * 2.6) * spreadScale, Math.sin(ang) * spd);
       c.rotVel.set((Math.random() - 0.5) * 14, (Math.random() - 0.5) * 14, (Math.random() - 0.5) * 14);
-      c.maxLife = 0.48 + Math.random() * 0.34;
+      c.maxLife = kind === 'spark' ? 0.26 + Math.random() * 0.18 : 0.48 + Math.random() * 0.34;
       c.life = c.maxLife;
       c.mesh.scale.setScalar((0.85 + Math.random() * 0.65) * Math.min(1.8, spreadScale));
     }
+  };
+
+  // Pooled additive Hit-Flashes (crisp 0.14s burst on struck units & buildings!)
+  const flashGeom = new THREE.OctahedronGeometry(0.62, 1);
+  const hitFlashes: HitFlash[] = [];
+  for (let i = 0; i < 20; i++) {
+    const mat = new THREE.MeshBasicMaterial({
+      color: new THREE.Color('#fff1c4'),
+      transparent: true,
+      opacity: 0,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      toneMapped: false,
+    });
+    const mesh = new THREE.Mesh(flashGeom, mat);
+    mesh.visible = false;
+    mesh.renderOrder = 9;
+    group.add(mesh);
+    hitFlashes.push({ mesh, mat, life: 0, maxLife: 0.15, baseScale: 1 });
+  }
+  let flashCursor = 0;
+  const spawnHitFlash = (x: number, y: number, z: number, color = '#fff0c2', scale = 1.0) => {
+    const f = hitFlashes[flashCursor];
+    flashCursor = (flashCursor + 1) % hitFlashes.length;
+    f.mat.color.set(color);
+    f.mat.opacity = 0.88;
+    f.mesh.position.set(x, y, z);
+    f.mesh.rotation.set(Math.random() * 3, Math.random() * 3, Math.random() * 3);
+    f.mesh.visible = true;
+    f.baseScale = scale;
+    f.maxLife = 0.14;
+    f.life = f.maxLife;
+  };
+
+  // Pooled Melee Slash Arcs (crisp glowing sword-swing crescent for knights!)
+  const slashGeom = new THREE.RingGeometry(0.75, 1.48, 12, 1, -0.85, 1.7);
+  slashGeom.rotateX(-Math.PI / 2);
+  slashGeom.rotateY(Math.PI / 2);
+  const slashArcs: SlashArc[] = [];
+  for (let i = 0; i < 12; i++) {
+    const mat = new THREE.MeshBasicMaterial({
+      color: new THREE.Color('#fff4d2'),
+      transparent: true,
+      opacity: 0,
+      side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      toneMapped: false,
+    });
+    const mesh = new THREE.Mesh(slashGeom, mat);
+    mesh.visible = false;
+    mesh.renderOrder = 9;
+    group.add(mesh);
+    slashArcs.push({ mesh, mat, life: 0, maxLife: 0.16, baseYaw: 0 });
+  }
+  let slashCursor = 0;
+  const spawnSlashArc = (x: number, y: number, z: number, yaw: number, color = '#fff2cc') => {
+    const s = slashArcs[slashCursor];
+    slashCursor = (slashCursor + 1) % slashArcs.length;
+    s.mat.color.set(color);
+    s.mat.opacity = 0.82;
+    s.mesh.position.set(x, y + 1.35, z);
+    s.baseYaw = yaw;
+    s.mesh.rotation.set(0, yaw - 0.4, 0.14);
+    s.mesh.scale.setScalar(0.85);
+    s.mesh.visible = true;
+    s.maxLife = 0.16;
+    s.life = s.maxLife;
   };
 
   const showPing = (color: string, x: number, y: number, z: number) => {
@@ -128,7 +218,34 @@ export function createUnitEffects({ group }: UnitWorld) {
       c.mesh.rotation.z += c.rotVel.z * dt;
       c.mesh.scale.setScalar(Math.max(0.01, (c.life / c.maxLife) * 0.95));
     }
+
+    for (let i = 0; i < hitFlashes.length; i++) {
+      const f = hitFlashes[i];
+      if (f.life <= 0) continue;
+      f.life -= dt;
+      if (f.life <= 0) {
+        f.mesh.visible = false;
+        continue;
+      }
+      const t = 1 - f.life / f.maxLife;
+      f.mesh.scale.setScalar(f.baseScale * (0.55 + t * 1.15));
+      f.mat.opacity = (1 - t) * (1 - t) * 0.88;
+    }
+
+    for (let i = 0; i < slashArcs.length; i++) {
+      const s = slashArcs[i];
+      if (s.life <= 0) continue;
+      s.life -= dt;
+      if (s.life <= 0) {
+        s.mesh.visible = false;
+        continue;
+      }
+      const t = 1 - s.life / s.maxLife;
+      s.mesh.rotation.y = s.baseYaw - 0.55 + t * 1.15;
+      s.mesh.scale.setScalar(0.85 + t * 0.55);
+      s.mat.opacity = (1 - t) * 0.82;
+    }
   };
 
-  return { spawnImpactChips, showPing, update };
+  return { spawnImpactChips, spawnHitFlash, spawnSlashArc, showPing, update };
 }
