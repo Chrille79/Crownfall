@@ -8,12 +8,107 @@ import { BASE_UNIT_SCALE, type UnitWorld } from './world';
 
 export type UnitFactory = ReturnType<typeof createUnitFactory>;
 
+export type FactionColor = 'blue' | 'red' | 'yellow' | 'green';
+
+// KayKit's 4 official faction gradients (top highlight -> vivid midtone -> deep shadow),
+// matching the medieval blue/red/yellow/green building banners & roofs!
+const FACTION_PALETTES: Record<FactionColor, [string, string, string]> = {
+  blue: ['#38b6ff', '#1e7be8', '#142f80'],
+  red: ['#ff5c6c', '#dc2230', '#6d0c24'],
+  yellow: ['#ffe666', '#ebb01e', '#8c520a'],
+  green: ['#5ee06a', '#24a342', '#0f4f22'],
+};
+
+// Exact 8×4 UV palette cells in KayKit Adventurers character textures that belong to team clothing/gear
+// (leaving skin, hair, fur, steel armor, cream tunic & boots 100% untouched!)
+interface SwatchRect {
+  col: number;
+  row: number;
+  subY0?: number;
+  subY1?: number;
+}
+
+const CLOTHING_SWATCHES: Record<UnitType, SwatchRect[]> = {
+  // Knight: cape & chest crest (c0r1) + round shield quarters & sword gem (c2r2)
+  knight: [
+    { col: 0, row: 1 },
+    { col: 2, row: 2 },
+  ],
+  // Ranger/Archer: cape, neck scarf & quiver fletching (c0r1) + bow grip & arrow fletching (c1r2)
+  archer: [
+    { col: 0, row: 1 },
+    { col: 1, row: 2 },
+  ],
+  // Barbarian/Worker: wide belt, chest sash & wrist bracers only (c6r0, c5r1, c6r1) — leave bear hood scar untouched!
+  worker: [
+    { col: 6, row: 0 },
+    { col: 5, row: 1 },
+    { col: 6, row: 1 },
+  ],
+};
+
+function createTeamSwappedTexture(
+  origTex: THREE.Texture,
+  unitType: UnitType,
+  faction: FactionColor
+): THREE.CanvasTexture | null {
+  const img = origTex.image as HTMLImageElement | ImageBitmap | HTMLCanvasElement | undefined;
+  if (!img || !('width' in img) || !img.width || !img.height) return null;
+
+  const w = img.width;
+  const h = img.height;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  ctx.drawImage(img as CanvasImageSource, 0, 0, w, h);
+
+  const [topCol, midCol, botCol] = FACTION_PALETTES[faction];
+  const cellW = w / 8;
+  const cellH = h / 4;
+
+  for (const sw of CLOTHING_SWATCHES[unitType]) {
+    const x = Math.floor(sw.col * cellW);
+    const y0 = Math.floor((sw.row + (sw.subY0 ?? 0)) * cellH);
+    const y1 = Math.ceil((sw.row + (sw.subY1 ?? 1)) * cellH);
+    const rw = Math.ceil(cellW);
+    const rh = Math.max(1, y1 - y0);
+
+    const grad = ctx.createLinearGradient(0, y0, 0, y0 + rh);
+    grad.addColorStop(0, topCol);
+    grad.addColorStop(0.55, midCol);
+    grad.addColorStop(1, botCol);
+    ctx.fillStyle = grad;
+    ctx.fillRect(x, y0, rw, rh);
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.flipY = origTex.flipY;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = origTex.wrapS;
+  tex.wrapT = origTex.wrapT;
+  tex.needsUpdate = true;
+  return tex;
+}
+
 /** Builds and removes unit models, and keeps their animation and carried items in sync. */
 export function createUnitFactory(world: UnitWorld) {
   const { assets, bank, group, map, sharedUniforms, units } = world;
 
   const matCache = new Map<THREE.Material, Map<string, THREE.Material>>();
-  const enhanceHierarchy = (root: THREE.Object3D, tintHex?: string) => {
+  const texCache = new Map<string, THREE.CanvasTexture>();
+
+  const enhanceHierarchy = (
+    root: THREE.Object3D,
+    tintHex?: string,
+    teamSwap?: { unitType: UnitType; faction: FactionColor }
+  ) => {
+    const cacheKey = teamSwap
+      ? `team:${teamSwap.unitType}:${teamSwap.faction}:${tintHex ?? ''}`
+      : `tint:${tintHex ?? ''}`;
+
     root.traverse((obj) => {
       if ((obj as THREE.Mesh).isMesh) {
         const mesh = obj as THREE.Mesh;
@@ -25,12 +120,27 @@ export function createUnitFactory(world: UnitWorld) {
           const stdOrig = orig as THREE.MeshStandardMaterial;
           let variants = matCache.get(stdOrig);
           if (!variants) matCache.set(stdOrig, (variants = new Map()));
-          let enhanced = variants.get(tintHex ?? '');
+          let enhanced = variants.get(cacheKey);
           if (!enhanced) {
             const mat = enhanceStylizedMaterial(stdOrig, sharedUniforms, { roughness: tintHex ? 0.62 : 0.72 });
+            if (teamSwap && stdOrig.map) {
+              const tKey = `${stdOrig.map.uuid}:${teamSwap.unitType}:${teamSwap.faction}`;
+              let swapped = texCache.get(tKey);
+              if (!swapped) {
+                const created = createTeamSwappedTexture(stdOrig.map, teamSwap.unitType, teamSwap.faction);
+                if (created) {
+                  swapped = created;
+                  texCache.set(tKey, swapped);
+                }
+              }
+              if (swapped) {
+                mat.map = swapped;
+                mat.needsUpdate = true;
+              }
+            }
             if (tintHex) mat.color = new THREE.Color(tintHex);
             enhanced = mat;
-            variants.set(tintHex ?? '', enhanced);
+            variants.set(cacheKey, enhanced);
           }
           mesh.material = enhanced;
         }
@@ -51,29 +161,30 @@ export function createUnitFactory(world: UnitWorld) {
   let nextUnitId = 1;
 
   const switchUnitAnim = (u: GameUnit, next: AnimKey) => {
-    if (next === u.activeAnim) return;
+    const resolved: AnimKey = next === 'walk' && u.carryingKind !== null ? 'carry_walk' : next;
+    if (resolved === u.activeAnim) return;
     const prevAction = u.actions[u.activeAnim];
-    const nextAction = u.actions[next];
+    const nextAction = u.actions[resolved];
     nextAction.reset();
     nextAction.setEffectiveTimeScale(
-      next === 'walk'
-        ? u.carryingKind
-          ? 1.0
-          : 1.18
-        : next === 'run'
-          ? 1.12
-          : next === 'melee' || next === 'bow'
-            ? 1.15
-            : next === 'chop' || next === 'pickaxe' || next === 'hammer'
-              ? 1.1
-              : next === 'pickup'
-                ? 1.35
-                : 1.0
+      resolved === 'walk'
+        ? 1.18
+        : resolved === 'carry_walk'
+          ? 0.96
+          : resolved === 'run'
+            ? 1.12
+            : resolved === 'melee' || resolved === 'bow'
+              ? 1.15
+              : resolved === 'chop' || resolved === 'pickaxe' || resolved === 'hammer'
+                ? 1.1
+                : resolved === 'pickup'
+                  ? 1.35
+                  : 1.0
     );
     nextAction.setEffectiveWeight(1);
     nextAction.play();
     prevAction.crossFadeTo(nextAction, 0.18, false);
-    u.activeAnim = next;
+    u.activeAnim = resolved;
   };
 
   const syncCarriedVisuals = (u: GameUnit) => {
@@ -128,7 +239,7 @@ export function createUnitFactory(world: UnitWorld) {
           : assets.workerGltf.scene;
 
     const charClone = SkeletonUtils.clone(srcScene);
-    enhanceHierarchy(charClone, team === 'red' ? '#ff9696' : undefined);
+    enhanceHierarchy(charClone, undefined, { unitType, faction: team });
     const typeScaleBoost = unitType === 'knight' ? 1.08 : 1.0;
     charClone.scale.setScalar(BASE_UNIT_SCALE * world.scaleMultiplier * typeScaleBoost);
     unitRoot.add(charClone);
@@ -169,32 +280,33 @@ export function createUnitFactory(world: UnitWorld) {
       enhanceHierarchy(carriedGoldObj, '#ffd23f');
       carriedGoldObj.visible = false;
 
-      const mountCarry = (obj: THREE.Object3D, sc: number, py: number) => {
+      const mountCarry = (obj: THREE.Object3D, sc: number, py: number, pz: number) => {
         if (chestBone) {
           obj.scale.setScalar(sc);
-          obj.position.set(0.0, py, 0.44);
-          obj.rotation.set(0.18, 0.0, 0.06);
+          // Positioned right between the worker's outstretched hands in Holding_A (well below chin/beard!)
+          obj.position.set(0.0, py, pz);
+          obj.rotation.set(0.0, 0.0, 0.0);
           (chestBone as THREE.Object3D).add(obj);
         } else {
           obj.scale.setScalar(sc * 0.9);
-          obj.position.set(0, 1.35, 0.42);
+          obj.position.set(0, 0.85, 0.44);
           unitRoot.add(obj);
         }
       };
-      mountCarry(carriedWoodObj, 1.85, 0.26);
-      mountCarry(carriedStoneObj, 1.75, 0.22);
-      mountCarry(carriedGoldObj, 1.75, 0.22);
+      mountCarry(carriedWoodObj, 1.32, -0.20, 0.44);
+      mountCarry(carriedStoneObj, 1.36, -0.22, 0.43);
+      mountCarry(carriedGoldObj, 1.36, -0.22, 0.43);
     } else if (unitType === 'knight') {
       const sword = assets.swordGltf.scene.clone(true);
       enhanceHierarchy(sword);
       if (handSlotR) (handSlotR as THREE.Object3D).add(sword);
 
       const shield = assets.shieldGltf.scene.clone(true);
-      enhanceHierarchy(shield, team === 'red' ? '#ff8585' : undefined);
+      enhanceHierarchy(shield, undefined, { unitType: 'knight', faction: team });
       if (handSlotL) (handSlotL as THREE.Object3D).add(shield);
     } else if (unitType === 'archer') {
       const bow = assets.bowGltf.scene.clone(true);
-      enhanceHierarchy(bow);
+      enhanceHierarchy(bow, undefined, { unitType: 'archer', faction: team });
       bow.rotation.z = Math.PI; // The model's string side points forward in the hand slot
       if (handSlotL) (handSlotL as THREE.Object3D).add(bow);
     }
@@ -222,6 +334,7 @@ export function createUnitFactory(world: UnitWorld) {
     const actions: Record<AnimKey, THREE.AnimationAction> = {
       idle: mixer.clipAction(assets.idleClip),
       walk: mixer.clipAction(assets.walkClip),
+      carry_walk: mixer.clipAction(assets.carryWalkClip),
       run: mixer.clipAction(assets.runClip),
       chop: mixer.clipAction(assets.chopClip),
       pickaxe: mixer.clipAction(assets.pickaxeClip),
@@ -233,6 +346,7 @@ export function createUnitFactory(world: UnitWorld) {
     };
     actions.idle.setLoop(THREE.LoopRepeat, Infinity);
     actions.walk.setLoop(THREE.LoopRepeat, Infinity);
+    actions.carry_walk.setLoop(THREE.LoopRepeat, Infinity);
     actions.run.setLoop(THREE.LoopRepeat, Infinity);
     actions.chop.setLoop(THREE.LoopRepeat, Infinity);
     actions.pickaxe.setLoop(THREE.LoopRepeat, Infinity);
@@ -287,6 +401,7 @@ export function createUnitFactory(world: UnitWorld) {
       attackCooldown: 0.25,
       alive: true,
       deathTimer: 0,
+      hitFlashTimer: 0,
       initialRole,
       selected: team === 'blue' && unitType === 'worker',
       root: unitRoot,

@@ -56,7 +56,18 @@ export type UnitTask =
   | 'attack_building'
   | 'dead';
 
-export type AnimKey = 'idle' | 'walk' | 'run' | 'chop' | 'pickaxe' | 'hammer' | 'pickup' | 'melee' | 'bow' | 'death';
+export type AnimKey =
+  | 'idle'
+  | 'walk'
+  | 'carry_walk'
+  | 'run'
+  | 'chop'
+  | 'pickaxe'
+  | 'hammer'
+  | 'pickup'
+  | 'melee'
+  | 'bow'
+  | 'death';
 
 export type FowQuery = (x: number, z: number) => { explored: number; visible: number };
 
@@ -74,6 +85,7 @@ export interface GameUnit {
   attackCooldown: number;
   alive: boolean;
   deathTimer: number;
+  hitFlashTimer: number;
   initialRole: ResourceKind;
   selected: boolean;
   root: THREE.Group;
