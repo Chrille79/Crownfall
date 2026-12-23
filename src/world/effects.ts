@@ -825,6 +825,7 @@ export function buildEffectsSystem(
           if (vis < 0.35 || b.hidden) continue;
 
           if (b.destroyed) {
+            if (!b.ruinMesh) continue;
             const age = (ruinSmolderAge.get(b.id) ?? 0) + dt;
             ruinSmolderAge.set(b.id, age);
             if (age < 26 && emitStep && Math.random() < 0.55) {

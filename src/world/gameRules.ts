@@ -7,19 +7,21 @@ export const GOLD_PER_MINE = 3000;
 export const STONE_PER_DEPOSIT = 140;
 export const STARTING_FOOD_CAPACITY = 12;
 export const MAX_TRAINING_QUEUE = 5; // Per building
+export const CLEAR_RUIN_SECONDS = 10; // For a lone worker
 
 /** Buildings that can stand on a map from the start. */
 export type MapBuildingKind = 'keep' | 'farm' | 'tower' | 'lumbermill';
 
 export const BUILDING_STATS: Record<
-  MapBuildingKind | 'barracks' | 'archeryrange' | 'church',
+  MapBuildingKind | 'barracks' | 'archeryrange' | 'church' | 'smithy',
   { maxHp: number; foodBonus: number; trains?: UnitType[] }
 > = {
   keep: { maxHp: 6400, foodBonus: 0, trains: ['worker'] },
   farm: { maxHp: 625, foodBonus: 6 },
-  barracks: { maxHp: 1250, foodBonus: 0, trains: ['knight', 'catapult'] },
+  barracks: { maxHp: 1250, foodBonus: 0, trains: ['knight'] },
   archeryrange: { maxHp: 1000, foodBonus: 0, trains: ['archer'] },
   church: { maxHp: 1000, foodBonus: 0, trains: ['priest'] },
+  smithy: { maxHp: 1100, foodBonus: 0, trains: ['catapult'] },
   tower: { maxHp: 650, foodBonus: 0 }, // When newly built, see TOWER_LEVELS
   lumbermill: { maxHp: 700, foodBonus: 0 },
 };

@@ -8,7 +8,7 @@ import type { AnimatedPart } from './propsAndBuildings';
 import { PLAYER_TEAM, TEAM_INFO, type UnitTeam, teamAsset } from './teams';
 import type { WorldMapData } from './worldMap';
 
-export type BuildingKind = 'farm' | 'barracks' | 'archeryrange' | 'church' | 'tower' | 'lumbermill';
+export type BuildingKind = 'farm' | 'barracks' | 'archeryrange' | 'church' | 'smithy' | 'tower' | 'lumbermill';
 
 export interface BuildingBlueprint {
   kind: BuildingKind;
@@ -82,6 +82,20 @@ export const BUILDING_BLUEPRINTS: Record<BuildingKind, BuildingBlueprint> = {
     foodBonus: BUILDING_STATS.church.foodBonus,
     desc: 'Tränar Präster',
   },
+  smithy: {
+    kind: 'smithy',
+    name: 'Smedja',
+    icon: '🔨',
+    asset: 'buildings/{team}/building_blacksmith_{team}.gltf',
+    scale: 3.65,
+    woodCost: 80,
+    stoneCost: 60,
+    maxHp: BUILDING_STATS.smithy.maxHp,
+    buildTimeSec: 12,
+    visionRadius: 18,
+    foodBonus: BUILDING_STATS.smithy.foodBonus,
+    desc: 'Bygger Katapulter',
+  },
   tower: {
     kind: 'tower',
     name: 'Vakttorn',
@@ -128,6 +142,7 @@ export interface ConstructionSite {
   scaffoldingMesh: THREE.Object3D;
   buildingMesh: THREE.Object3D;
   ringMesh: THREE.Mesh;
+  hexKeys: string[]; // The ground it takes up, fields included
 }
 
 export interface ConstructionSystem {
@@ -143,6 +158,8 @@ export interface ConstructionSystem {
   placeAt: (kind: BuildingKind, q: number, r: number) => ConstructionSite | null;
   /** Call when a building has been destroyed; ignores buildings that aren't from this system. */
   handleDestroyed: (b: EnemyBuilding) => void;
+  /** Call when a ruin has been cleared away: the ground can be built on again. */
+  handleCleared: (b: EnemyBuilding) => void;
   advanceConstruction: (site: ConstructionSite, workDt: number) => boolean;
   findNearestIncompleteSite: (fromX: number, fromZ: number) => ConstructionSite | null;
   getExtraLumberDropoffs: () => THREE.Vector3[];
@@ -328,6 +345,7 @@ export function createConstructionSystem(
       scaffoldingMesh,
       buildingMesh,
       ringMesh: siteRing,
+      hexKeys: [`${q},${r}`],
     };
     sites.push(site);
     return site;
@@ -398,6 +416,13 @@ export function createConstructionSystem(
       site.destroyed = true;
       site.root.remove(site.scaffoldingMesh, site.ringMesh);
     },
+    handleCleared(b) {
+      const index = sites.findIndex((s) => s.building === b);
+      if (index < 0) return;
+      const [site] = sites.splice(index, 1);
+      group.remove(site.root);
+      for (const key of site.hexKeys) occupiedHexKeys.delete(key);
+    },
     advanceConstruction(site, workDt) {
       if (site.completed || site.destroyed) return true;
       const bp = BUILDING_BLUEPRINTS[site.kind];
@@ -432,6 +457,7 @@ export function createConstructionSystem(
               const k = `${nb.q},${nb.r}`;
               if (occupiedHexKeys.has(k) || isObstructed(nb.cx, nb.cz)) continue;
               occupiedHexKeys.add(k);
+              site.hexKeys.push(k);
               const gp = hexToWorld(nb.q, nb.r);
               const grain = bank.clone('buildings/neutral/building_grain.gltf');
               grain.position.set(gp.x, nb.height - 0.02, gp.z);

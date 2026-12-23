@@ -92,6 +92,7 @@ export function createUnitMovement(world: UnitWorld, { switchUnitAnim, syncCarri
     u.targetEnemyUnit = null;
     u.targetEnemyBuilding = null;
     u.targetPatient = null;
+    u.targetRepair = null;
     u.healOrdered = false;
     u.pendingLog = null;
     u.chasedUnit = null;

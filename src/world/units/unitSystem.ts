@@ -214,6 +214,8 @@ export async function buildUnitSystem(deps: UnitSystemDeps): Promise<UnitSystem>
     orderAttackMove: movement.orderAttackMove,
     orderAttackUnit: combat.assignUnitAttackUnit,
     orderBuild: gathering.assignUnitToBuildSite,
+    orderRepair: gathering.orderRepair,
+    orderRepairBuilding: gathering.orderRepairBuilding,
     orderGather: gathering.orderGather,
     isStandingIdle: movement.isStandingIdle,
     resetStart,

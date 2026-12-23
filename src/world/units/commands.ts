@@ -1,6 +1,7 @@
 import { soundManager } from '../../audio/soundManager';
 import { WATER_Y } from '../mapData';
 import { PLAYER_TEAM } from '../teams';
+import type { EnemyBuilding } from '../enemyBuildings';
 import type { UnitCombat } from './combat';
 import type { UnitEffects } from './effects';
 import type { UnitGathering } from './gathering';
@@ -26,6 +27,8 @@ export function createUnitCommands(
     assignUnitToStone,
     assignUnitToTree,
     canReachTree,
+    orderRepair,
+    orderRepairBuilding,
     sendUnitToDeliver,
   }: UnitGathering,
   { orderHeal }: UnitHealing
@@ -62,6 +65,26 @@ export function createUnitCommands(
     orderMove(u, x + (u.pos.x - x) * back, z + (u.pos.z - z) * back);
   };
 
+  /** The selected workers repair the damaged catapult that was clicked. Returns those who do. */
+  const repairAt = (x: number, z: number, targets: GameUnit[]): GameUnit[] => {
+    const reach = 2.4 * world.scaleMultiplier;
+    const distTo = (u: GameUnit) => Math.hypot(u.pos.x - x, u.pos.z - z);
+    const catapult = units
+      .filter((u) => u.alive && u.team === PLAYER_TEAM && u.unitType === 'catapult' && u.hp < u.maxHp && distTo(u) < reach)
+      .sort((a, b) => distTo(a) - distTo(b))[0];
+    if (!catapult || findNearestEnemyUnit(x, z, PLAYER_TEAM, distTo(catapult))) return [];
+    const helpers = targets.filter((u) => u.unitType === 'worker' && orderRepair(u, catapult));
+    if (helpers.length > 0) showPing('#facc15', catapult.pos.x, catapult.pos.y + 0.25, catapult.pos.z);
+    return helpers;
+  };
+
+  /** The player's damaged building or anybody's ruin at a point on the ground. */
+  const findInNeed = (x: number, z: number, fowQuery?: FowQuery): EnemyBuilding | null =>
+    enemyBuildings.buildings
+      .filter((b) => (b.destroyed ? b.ruinMesh !== null && (!fowQuery || fowQuery(b.x, b.z).explored > 0.35) : b.team === PLAYER_TEAM && b.hp < b.maxHp))
+      .filter((b) => Math.hypot(b.x - x, b.z - z) <= b.radius + 0.4)
+      .sort((a, b) => Math.hypot(a.x - x, a.z - z) - Math.hypot(b.x - x, b.z - z))[0] ?? null;
+
   /** The closest selected priest treats the wounded friend that was clicked. Returns that priest. */
   const healAt = (x: number, z: number, targets: GameUnit[]): GameUnit | null => {
     const priests = targets.filter((u) => u.unitType === 'priest');
@@ -69,7 +92,7 @@ export function createUnitCommands(
     const reach = 2.05 * world.scaleMultiplier;
     const distTo = (u: GameUnit) => Math.hypot(u.pos.x - x, u.pos.z - z);
     const patient = units
-      .filter((u) => u.alive && u.team === PLAYER_TEAM && u.hp < u.maxHp && distTo(u) < reach)
+      .filter((u) => u.alive && u.team === PLAYER_TEAM && u.unitType !== 'catapult' && u.hp < u.maxHp && distTo(u) < reach)
       .sort((a, b) => distTo(a) - distTo(b))[0];
     // In the middle of a fight the click may be meant for the foe
     if (!patient || findNearestEnemyUnit(x, z, PLAYER_TEAM, distTo(patient))) return null;
@@ -82,7 +105,8 @@ export function createUnitCommands(
     x: number,
     z: number,
     forceCommand = false,
-    fowQuery?: FowQuery
+    fowQuery?: FowQuery,
+    pointedAt: EnemyBuilding | null = null
   ) => {
     const clampedX = Math.max(-map.halfMap + 4, Math.min(map.halfMap - 4, x));
     const clampedZ = Math.max(-map.halfMap + 4, Math.min(map.halfMap - 4, z));
@@ -112,6 +136,15 @@ export function createUnitCommands(
 
     let targets = getSelectedUnits();
     if (targets.length === 0) return;
+
+    const repairers = repairAt(clampedX, clampedZ, targets);
+    if (repairers.length > 0) {
+      targets = targets.filter((u) => !repairers.includes(u));
+      if (targets.length === 0) {
+        soundManager.playUI('orderMove');
+        return;
+      }
+    }
 
     const healer = healAt(clampedX, clampedZ, targets);
     if (healer) {
@@ -157,6 +190,18 @@ export function createUnitCommands(
         else orderMove(u, clickedBuilding.x, clickedBuilding.z);
       }
       return;
+    }
+
+    // Clicked a damaged building or a ruin -> the workers take care of it, everybody else goes there
+    const inNeed = pointedAt ?? findInNeed(clampedX, clampedZ, fowQuery);
+    const menders = inNeed ? targets.filter((u) => u.unitType === 'worker' && orderRepairBuilding(u, inNeed)) : [];
+    if (inNeed && menders.length > 0) {
+      showPing('#facc15', inNeed.x, inNeed.y + 0.25, inNeed.z);
+      targets = targets.filter((u) => !menders.includes(u));
+      if (targets.length === 0) {
+        soundManager.playUI('orderMove');
+        return;
+      }
     }
 
     const workers = targets.filter((u) => u.unitType === 'worker');

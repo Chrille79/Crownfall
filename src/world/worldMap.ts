@@ -212,6 +212,8 @@ export interface HexNavigation {
   isDryGround: (x: number, z: number) => boolean;
   /** Dynamically mark a newly placed building footprint as blocked for Hex A* pathfinding. */
   addObstacle: (x: number, z: number, radius: number) => void;
+  /** Opens the ground again where an obstacle stood. */
+  removeObstacleAt: (x: number, z: number) => void;
   /** Count standing trees per hex and rebuild walkability regions. */
   syncTrees: (trees: readonly { x: number; z: number; state: string }[]) => void;
   /** Decrement standing tree count at (x, z) when felled; returns true if the hex density tier changed. */
@@ -253,10 +255,12 @@ export function createHexNavigation(
     return map.getHexCell(q, r);
   };
 
+  const obstacles: StaticCollider[] = [];
   const blockedCells = new Set<HexCell>();
   const treeCounts = new Map<HexCell, number>();
   const markObstacleCells = (ox: number, oz: number, radius: number) => {
     if (radius < 1.65) return;
+    obstacles.push({ x: ox, z: oz, radius });
     const blockR = radius * 0.88;
     for (const c of map.hexCells) {
       if (Math.hypot(c.cx - ox, c.cz - oz) < blockR) {
@@ -376,6 +380,15 @@ export function createHexNavigation(
     const before = blockedCells.size;
     markObstacleCells(x, z, radius);
     if (blockedCells.size !== before) rebuildRegions();
+  };
+
+  const removeObstacleAt = (x: number, z: number) => {
+    const rest = obstacles.filter((o) => Math.hypot(o.x - x, o.z - z) > 0.1);
+    if (rest.length === obstacles.length) return;
+    obstacles.length = 0;
+    blockedCells.clear();
+    for (const o of rest) markObstacleCells(o.x, o.z, o.radius); // Others may block the same cells
+    rebuildRegions();
   };
 
   const syncTrees = (trees: readonly { x: number; z: number; state: string }[]) => {
@@ -525,6 +538,7 @@ export function createHexNavigation(
     isWalkablePoint,
     isDryGround,
     addObstacle,
+    removeObstacleAt,
     syncTrees,
     onTreeFelled,
     getTreeCountAt,

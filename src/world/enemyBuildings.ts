@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { AssetBank } from './assets';
-import { MAP_TOWER_LEVEL, TOWER_LEVELS } from './gameRules';
+import { CLEAR_RUIN_SECONDS, MAP_TOWER_LEVEL, TOWER_LEVELS } from './gameRules';
 import { PLAYER_TEAM, type UnitTeam, teamAsset } from './teams';
 import type { UnitType } from './units/types';
 
@@ -20,7 +20,8 @@ export interface EnemyBuilding {
   isTower: boolean;
   destroyed: boolean;
   mesh: THREE.Object3D;
-  ruinMesh: THREE.Object3D | null;
+  ruinMesh: THREE.Object3D | null; // Until somebody has cleared it away
+  clearProgress: number; // 0..1
   shakeTimer: number;
   towerLevel: number; // From 1, see TOWER_LEVELS
   upgradeProgress: number | null; // 0..1 while the tower is being upgraded
@@ -59,6 +60,9 @@ export interface EnemyBuildingsManager {
   /** The tower keeps shooting as before until it is done. Paying is up to the caller. */
   startTowerUpgrade: (b: EnemyBuilding) => void;
   onTowerUpgraded: ((b: EnemyBuilding) => void) | null;
+  /** Workers of `by` spend `workDt` seconds clearing a ruin away. */
+  clearRuin: (b: EnemyBuilding, workDt: number, by: UnitTeam) => void;
+  onRuinCleared: ((b: EnemyBuilding, by: UnitTeam) => void) | null;
   damageBuilding: (b: EnemyBuilding, damage: number) => { destroyedNow: boolean };
   update: (
     dt: number,
@@ -108,6 +112,7 @@ export function createEnemyBuildingsManager(bank: AssetBank): EnemyBuildingsMana
         destroyed: false,
         mesh: params.mesh,
         ruinMesh: null,
+        clearProgress: 0,
         shakeTimer: 0,
         towerLevel: MAP_TOWER_LEVEL,
         upgradeProgress: null,
@@ -157,6 +162,17 @@ export function createEnemyBuildingsManager(bank: AssetBank): EnemyBuildingsMana
       if (nextTowerUpgrade(b)) b.upgradeProgress = 0;
     },
     onTowerUpgraded: null,
+
+    clearRuin(b, workDt, by) {
+      if (!b.ruinMesh) return;
+      b.clearProgress = Math.min(1, b.clearProgress + workDt / CLEAR_RUIN_SECONDS);
+      b.ruinMesh.scale.y = b.ruinMesh.scale.x * (1 - 0.85 * b.clearProgress);
+      if (b.clearProgress < 1) return;
+      group.remove(b.ruinMesh);
+      b.ruinMesh = null;
+      manager.onRuinCleared?.(b, by);
+    },
+    onRuinCleared: null,
 
     damageBuilding(b, damage) {
       if (b.destroyed) return { destroyedNow: false };

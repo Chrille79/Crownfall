@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { soundManager } from '../../audio/soundManager';
 import type { ConstructionSite } from '../construction';
+import type { EnemyBuilding } from '../enemyBuildings';
 import type { GoldMineNode, StoneQuarryNode } from '../economyNodes';
 import type { HarvestableTree } from '../treeManager';
 import { FOREST_BLOCK_TREE_COUNT } from '../worldMap';
@@ -10,11 +11,15 @@ import type { UnitMovement } from './movement';
 import type { UnitSelection } from './selection';
 import type { GameUnit, ResourceKind } from './types';
 import type { UnitFactory } from './unitFactory';
-import { CHOP_STAND_DIST, DROPOFF_REACH, RESOURCE_PER_TRIP, type UnitWorld } from './world';
+import { CHOP_STAND_DIST, DROPOFF_REACH, RESOURCE_PER_TRIP, WALK_SPEED, type UnitWorld } from './world';
 
 export type UnitGathering = ReturnType<typeof createUnitGathering>;
 
 const TEAMWORK = 0.7; // Building speed grows with the number of builders to this power
+const REPAIR_SPEED = 8; // Hit points per second for one worker
+const BUILDING_REPAIR_SPEED = 15;
+const REPAIR_REACH = 2.1; // Times the unit radius, on top of the space between them
+const REPAIR_LOOK_RANGE = 15; // How far a worker without a job looks for something to repair
 
 /** Everything workers do: wood, stone, gold, deliveries and construction. */
 export function createUnitGathering(
@@ -22,9 +27,9 @@ export function createUnitGathering(
   { switchUnitAnim, syncCarriedVisuals }: UnitFactory,
   { spawnImpactChips }: UnitEffects,
   { refreshSelectionRings }: UnitSelection,
-  { assignUnitPath, clearUnitTargets, faceToward, findStandPoint, stopMoving }: UnitMovement
+  { assignUnitPath, clearUnitTargets, faceToward, findStandPoint, followPath, stopMoving }: UnitMovement
 ) {
-  const { assets, baseOf, economyNodes, getUnitRadius, map, nav, treeManager, units, onDeliverResource } = world;
+  const { assets, baseOf, economyNodes, enemyBuildings, getUnitRadius, map, nav, treeManager, units, onDeliverResource } = world;
   const chopDur = assets.chopClip.duration || 1.0;
   const pickDur = assets.pickaxeClip.duration || 1.0;
   const hammerDur = assets.hammerClip.duration || 1.0;
@@ -229,6 +234,136 @@ export function createUnitGathering(
     }
   };
 
+  // ---- Repairing catapults and buildings, and clearing ruins away
+  const needsRepair = (o: GameUnit) => o.alive && o.unitType === 'catapult' && o.hp < o.maxHp;
+  const distance = (a: GameUnit, b: GameUnit) => Math.hypot(a.pos.x - b.pos.x, a.pos.z - b.pos.z);
+
+  const beginRepair = (u: GameUnit) => {
+    // Whoever has come along with the army must not walk all the way home afterwards
+    if (u.task !== 'repair') u.resumeWork = u.task !== 'idle' && u.task !== 'walk';
+    clearUnitTargets(u);
+    u.attackMoveGoal = null;
+    u.carryingKind = null;
+    u.carryingAmount = 0;
+    u.task = 'repair';
+    stopMoving(u);
+    syncCarriedVisuals(u);
+  };
+
+  const orderRepair = (u: GameUnit, catapult: GameUnit): boolean => {
+    if (catapult.team !== u.team || !needsRepair(catapult)) return false;
+    if (!nav.isReachable(u.pos.x, u.pos.z, catapult.pos.x, catapult.pos.z)) return false;
+    beginRepair(u);
+    u.targetPatient = catapult;
+    return true;
+  };
+
+  const isUnfinished = (b: EnemyBuilding) =>
+    baseOf(b.team).construction.getSites().some((s) => s.building === b && !s.completed);
+
+  /** Anybody's ruin can be cleared away, but only the team's own buildings are repaired. */
+  const needsWork = (b: EnemyBuilding, team: GameUnit['team']) =>
+    b.destroyed ? b.ruinMesh !== null : b.team === team && b.hp < b.maxHp && !isUnfinished(b);
+  const distanceTo = (u: GameUnit, b: EnemyBuilding) => Math.hypot(u.pos.x - b.x, u.pos.z - b.z);
+  const isAtBuilding = (u: GameUnit, b: EnemyBuilding) => distanceTo(u, b) <= b.radius + getUnitRadius() + 1.55;
+
+  const orderRepairBuilding = (u: GameUnit, b: EnemyBuilding): boolean => {
+    if (!needsWork(b, u.team)) return false;
+    const spot = findStandPoint(u, b.x, b.z, b.radius + getUnitRadius() + 0.65, 16);
+    if (!spot && !isAtBuilding(u, b)) return false;
+    beginRepair(u);
+    u.targetRepair = b;
+    if (spot) assignUnitPath(u, spot.x, spot.z);
+    return true;
+  };
+
+  const lookForRepair = (u: GameUnit): boolean => {
+    let best: GameUnit | null = null;
+    let bestDist = REPAIR_LOOK_RANGE;
+    for (const o of units) {
+      if (o.team !== u.team || !needsRepair(o)) continue;
+      const d = distance(u, o);
+      if (d >= bestDist) continue;
+      bestDist = d;
+      best = o;
+    }
+    if (best && orderRepair(u, best)) return true;
+    // Whatever is damaged comes before the team's own ruins
+    const inReach = enemyBuildings.buildings
+      .filter((b) => b.team === u.team && distanceTo(u, b) - b.radius < REPAIR_LOOK_RANGE && needsWork(b, u.team))
+      .sort((a, b) => Number(a.destroyed) - Number(b.destroyed) || distanceTo(u, a) - distanceTo(u, b));
+    return inReach.some((b) => orderRepairBuilding(u, b));
+  };
+
+  const endRepair = (u: GameUnit) => {
+    if (lookForRepair(u)) return;
+    clearUnitTargets(u);
+    if (u.resumeWork) return assignNextByRole(u, u.initialRole);
+    u.task = 'idle';
+    stopMoving(u);
+    syncCarriedVisuals(u);
+    switchUnitAnim(u, 'idle');
+  };
+
+  const isAtRepair = (u: GameUnit, catapult: GameUnit) =>
+    distance(u, catapult) <= getUnitRadius() * (1.01 * 2.9 + REPAIR_REACH);
+
+  const swingHammer = (u: GameUnit, x: number, y: number, z: number, chips: 'wood' | 'stone') => {
+    switchUnitAnim(u, 'hammer');
+    const normTime = (u.actions.hammer.time % hammerDur) / hammerDur;
+    if (u.lastSwingNormTime < 0.45 && normTime >= 0.45) {
+      workSound(u, 'hammer', x, z);
+      workChips(u, chips, (u.pos.x + x) * 0.5, y + 0.4, (u.pos.z + z) * 0.5, 4);
+    }
+    u.lastSwingNormTime = normTime;
+  };
+
+  const repairBuilding = (u: GameUnit, b: EnemyBuilding, dt: number) => {
+    if (!needsWork(b, u.team)) return endRepair(u);
+    if (!isAtBuilding(u, b)) {
+      switchUnitAnim(u, 'walk');
+      if (!followPath(u, WALK_SPEED, dt)) endRepair(u);
+      return;
+    }
+    stopMoving(u);
+    faceToward(u, b.x, b.z, dt);
+    swingHammer(u, b.x, b.y, b.z, b.destroyed ? 'stone' : 'wood');
+    const helpers = units.filter((o) => o.alive && o.task === 'repair' && o.targetRepair === b && isAtBuilding(o, b)).length;
+    const workDt = dt * Math.pow(helpers, TEAMWORK - 1);
+    if (b.destroyed) enemyBuildings.clearRuin(b, workDt, u.team);
+    else b.hp = Math.min(b.maxHp, b.hp + BUILDING_REPAIR_SPEED * workDt);
+  };
+
+  const repair = (u: GameUnit, dt: number) => {
+    if (u.targetRepair) return repairBuilding(u, u.targetRepair, dt);
+    const catapult = u.targetPatient;
+    if (!catapult || !needsRepair(catapult)) return endRepair(u);
+    if (!isAtRepair(u, catapult)) {
+      u.repathTimer -= dt;
+      const moved = Math.hypot(catapult.pos.x - u.chaseGoal.x, catapult.pos.z - u.chaseGoal.z) > 1.5;
+      if (u.chasedUnit !== catapult || (moved && u.repathTimer <= 0)) {
+        assignUnitPath(u, catapult.pos.x, catapult.pos.z);
+        u.chasedUnit = catapult;
+        u.chaseGoal = { x: catapult.pos.x, z: catapult.pos.z };
+        u.repathTimer = 0.4;
+      }
+      switchUnitAnim(u, 'walk');
+      if (followPath(u, WALK_SPEED, dt)) return;
+      if (nav.isReachable(u.pos.x, u.pos.z, catapult.pos.x, catapult.pos.z)) u.chasedUnit = null;
+      else endRepair(u);
+      return;
+    }
+
+    if (u.chasedUnit) {
+      u.chasedUnit = null;
+      stopMoving(u);
+    }
+    faceToward(u, catapult.pos.x, catapult.pos.z, dt);
+    swingHammer(u, catapult.pos.x, catapult.pos.y, catapult.pos.z, 'wood');
+    const helpers = units.filter((o) => o.alive && o.task === 'repair' && o.targetPatient === catapult && isAtRepair(o, catapult)).length;
+    catapult.hp = Math.min(catapult.maxHp, catapult.hp + REPAIR_SPEED * dt * Math.pow(helpers, TEAMWORK - 1));
+  };
+
   /** One frame of work for a unit that has arrived where it was going. */
   const work = (u: GameUnit, dt: number) => {
     if (u.task === 'to_build' || u.task === 'building') {
@@ -394,6 +529,10 @@ export function createUnitGathering(
     orderGather,
     repickStandPoint,
     pickUpLog,
+    orderRepair,
+    orderRepairBuilding,
+    lookForRepair,
+    repair,
     work,
   };
 }

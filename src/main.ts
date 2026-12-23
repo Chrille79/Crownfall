@@ -210,6 +210,7 @@ async function bootstrap() {
           : `${c.gold}🪙 ${c.wood}🪵 · ${c.food}🌾`;
       }
       if (!queue) btn.title = 'Kön är full';
+      else if (ut === 'catapult') btn.title = `Bygg ${c.label} (${c.trainSeconds} s). Skjuter långt och krossar byggnader. Lagas av arbetare`;
       else btn.title = `Träna ${c.label} (${c.trainSeconds} s)`;
     });
     renderTrainingStrip();
@@ -804,6 +805,16 @@ async function bootstrap() {
       if (b === selectedBuilding) syncRallyVisual();
       refreshEconomyUI();
     };
+    enemyBuildings.onRuinCleared = (b, by) => {
+      const isElsewhere = (o: { x: number; z: number }) => !isWithin(o, b.x, b.z, 0.1);
+      // Others hold on to these lists
+      for (const list of [worldProps.colliders, buildBlockers]) list.splice(0, list.length, ...(list.filter(isElsewhere) as never[]));
+      for (const c of constructions) c.handleCleared(b);
+      nav.removeObstacleAt(b.x, b.z);
+      if (by !== PLAYER_TEAM) return;
+      spawnFloatingPopup('Ruinen är bortröjd', '#86efac', new THREE.Vector3(b.x, b.y + 3, b.z));
+      soundManager.playAt('buildDone', b.x, b.z);
+    };
     const isObstructed = (x: number, z: number) =>
       buildBlockers.some((b) => isWithin(b, x, z, b.r + 1.4)) ||
       treeManager.trees.some((t) => t.state !== 'felled' && isWithin(t, x, z, 2.6)) ||
@@ -1368,29 +1379,46 @@ async function bootstrap() {
   };
 
   // True 3D mesh raycast against friendly buildings so clicking tall towers/castle roofs selects them reliably!
-  const pickFriendlyBuilding3D = (clientX: number, clientY: number) => {
+  const pickBuilding3D = (
+    clientX: number,
+    clientY: number,
+    accept: (b: EnemyBuilding) => boolean,
+    meshOf = (b: EnemyBuilding) => b.mesh
+  ) => {
     if (!activeRuntime) return null;
     const rect = canvas.getBoundingClientRect();
     pointerNdc.x = ((clientX - rect.left) / rect.width) * 2 - 1;
     pointerNdc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
     raycaster.setFromCamera(pointerNdc, camera);
-    const friendly = activeRuntime.enemyBuildings.buildings.filter(
-      (b) => b.team === PLAYER_TEAM && !b.destroyed && !b.hidden && b.mesh.visible
-    );
-    if (friendly.length === 0) return null;
+    const candidates = activeRuntime.enemyBuildings.buildings.filter(accept);
+    if (candidates.length === 0) return null;
     const hits = raycaster.intersectObjects(
-      friendly.map((b) => b.mesh),
+      candidates.map(meshOf),
       true
     );
     if (hits.length === 0) return null;
     let obj: THREE.Object3D | null = hits[0].object;
     while (obj) {
-      const match = friendly.find((b) => b.mesh === obj);
+      const match = candidates.find((b) => meshOf(b) === obj);
       if (match) return match;
       obj = obj.parent;
     }
     return null;
   };
+
+  const pickFriendlyBuilding3D = (clientX: number, clientY: number) =>
+    pickBuilding3D(clientX, clientY, (b) => b.team === PLAYER_TEAM && !b.destroyed && !b.hidden && b.mesh.visible);
+  /** What workers can take care of: the player's damaged buildings and everybody's ruins. */
+  const pickInNeed3D = (clientX: number, clientY: number) =>
+    pickBuilding3D(
+      clientX,
+      clientY,
+      (b) =>
+        b.destroyed
+          ? b.ruinMesh !== null && (!fowEnabled || activeRuntime!.fogOfWar.getVisibilityAt(b.x, b.z).explored > 0.35)
+          : b.team === PLAYER_TEAM && b.hp < b.maxHp,
+      (b) => b.ruinMesh ?? b.mesh
+    );
 
   canvas.addEventListener('pointermove', (e) => {
     if (!activeRuntime) return;
@@ -1593,7 +1621,8 @@ async function bootstrap() {
       pt.x,
       pt.z,
       true,
-      activeRuntime.fogOfWar.isEnabled() ? activeRuntime.fogOfWar.getVisibilityAt : undefined
+      activeRuntime.fogOfWar.isEnabled() ? activeRuntime.fogOfWar.getVisibilityAt : undefined,
+      pickInNeed3D(e.clientX, e.clientY)
     );
   });
 

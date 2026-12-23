@@ -12,7 +12,7 @@ import { CARRY_SPEED, marchSpeed, type UnitWorld } from './world';
 export function createUnitBehavior(
   world: UnitWorld,
   { switchUnitAnim }: UnitFactory,
-  { moveUnitStep, stopMoving }: UnitMovement,
+  { isStandingIdle, moveUnitStep, stopMoving }: UnitMovement,
   {
     assignUnitAttackBuilding,
     assignUnitAttackUnit,
@@ -23,7 +23,7 @@ export function createUnitBehavior(
     lookForFight,
     lookForSiegeTarget,
   }: UnitCombat,
-  { pickUpLog, repickStandPoint, work }: UnitGathering,
+  { lookForRepair, pickUpLog, repair, repickStandPoint, work }: UnitGathering,
   { heal, holdBehindFight, lookForPatient }: UnitHealing
 ) {
   const { getUnitRadius, map, nav } = world;
@@ -144,6 +144,14 @@ export function createUnitBehavior(
       if (u.task === 'idle') lookForPatient(u);
       if (u.task === 'heal') return heal(u, dt);
       if (u.task === 'walk' && holdBehindFight(u)) return;
+    }
+
+    if (u.unitType === 'worker') {
+      if (isStandingIdle(u) && (u.repathTimer -= dt) <= 0) {
+        u.repathTimer = 0.5;
+        lookForRepair(u);
+      }
+      if (u.task === 'repair') return repair(u, dt);
     }
 
     // Auto-aggro for idle soldiers & Red defenders!

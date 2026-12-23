@@ -22,7 +22,8 @@ export function createUnitHealing(
   const { nav, units } = world;
 
   const distance = (a: GameUnit, b: GameUnit) => Math.hypot(a.pos.x - b.pos.x, a.pos.z - b.pos.z);
-  const isWounded = (u: GameUnit) => u.alive && u.hp < u.maxHp;
+  // Catapults are repaired by workers
+  const isWounded = (u: GameUnit) => u.alive && u.hp < u.maxHp && u.unitType !== 'catapult';
   const healerOf = (patient: GameUnit) => units.find((o) => o.alive && o.targetPatient === patient);
   const canTreat = (u: GameUnit, patient: GameUnit) =>
     distance(u, patient) <= u.attackRange || nav.isReachable(u.pos.x, u.pos.z, patient.pos.x, patient.pos.z);

@@ -59,6 +59,7 @@ export type UnitTask =
   | 'mining_gold'
   | 'to_build'
   | 'building'
+  | 'repair'
   | 'carrying'
   | 'attack_unit'
   | 'attack_building'
@@ -132,7 +133,9 @@ export interface GameUnit {
   targetSite: ConstructionSite | null;
   targetEnemyUnit: GameUnit | null;
   targetEnemyBuilding: EnemyBuilding | null;
-  targetPatient: GameUnit | null; // The friend a priest is healing
+  targetPatient: GameUnit | null; // The friend a priest is healing, or the catapult a worker is repairing
+  targetRepair: EnemyBuilding | null; // The building a worker is repairing, or the ruin it is clearing away
+  resumeWork: boolean; // Goes back to its job when the repair is done, instead of staying
   healOrdered: boolean; // By the player, so it is followed anywhere
   pendingLog: GroundLog | null;
   pickupTimer: number;
@@ -182,7 +185,8 @@ export interface UnitSystem {
     x: number,
     z: number,
     forceCommand?: boolean,
-    fowQuery?: FowQuery
+    fowQuery?: FowQuery,
+    pointedAt?: EnemyBuilding | null // The building under the pointer, when the ground behind it is what was hit
   ) => void;
   getHpBars: (fowQuery?: FowQuery) => HpBarDescriptor[];
   /** Living units and orders for the AI player. Garrison units are included; see `garrison`. */
@@ -194,6 +198,9 @@ export interface UnitSystem {
   orderAttackMove: (u: GameUnit, x: number, z: number) => void;
   orderAttackUnit: (u: GameUnit, foe: GameUnit) => void;
   orderBuild: (u: GameUnit, site: ConstructionSite) => boolean;
+  orderRepair: (u: GameUnit, catapult: GameUnit) => boolean;
+  /** Repairs a damaged building of its own team, or clears away anybody's ruin. False if there is nothing to do. */
+  orderRepairBuilding: (u: GameUnit, b: EnemyBuilding) => boolean;
   /** Makes `kind` the worker's standing job. Returns false if there is none left to gather. */
   orderGather: (u: GameUnit, kind: ResourceKind) => boolean;
   isStandingIdle: (u: GameUnit) => boolean;

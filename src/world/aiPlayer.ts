@@ -139,6 +139,8 @@ const SKILLS: Record<Difficulty, AiSkill> = {
 const FINISHING_WAVE_SIZE = 8; // Enough to get past towers when the player has no soldiers left
 const SOLDIERS_PER_PRIEST = 4;
 const SOLDIERS_PER_CATAPULT = 5;
+const REPAIR_BELOW = 0.8; // Part of its hit points
+const HOME_RANGE = 45; // Repairs and clears ruins this far from the keep
 const SIEGE_RANGE = 34; // Catapults this close to a building are, or will soon be, shooting at it
 const EXPAND_GOLD = 260; // Income is outgrowing the training buildings: build one more
 const BASE_THREAT_RANGE = 26;
@@ -268,7 +270,7 @@ export function createAiPlayer(
 
   const sendBuilder = (workers: GameUnit[], site: ConstructionSite) => {
     const byDistance = workers
-      .filter((u) => !u.targetSite)
+      .filter((u) => !u.targetSite && u.task !== 'repair')
       .sort((a, b) => dist(a.pos, site) + (a.carryingKind ? 15 : 0) - dist(b.pos, site) - (b.carryingKind ? 15 : 0));
     for (const u of byDistance) {
       if (units.orderBuild(u, site)) return;
@@ -289,6 +291,7 @@ export function createAiPlayer(
       if (liveSites(fewest).length < skill.maxTrainingBuildings) return fewest;
     }
     if (skill.maxPriests > 0 && hasCompleted('archeryrange') && soldiers.length >= SOLDIERS_PER_PRIEST && liveSites('church').length === 0) return 'church';
+    if (skill.maxCatapults > 0 && training.isUnlocked('catapult') && soldiers.length >= 4 && liveSites('smithy').length === 0) return 'smithy';
     if (hasBarracks && soldiers.length >= 4 && liveSites('tower').length < skill.maxTowers) return 'tower';
     return null;
   };
@@ -329,7 +332,7 @@ export function createAiPlayer(
 
   // ---------------------------------------------------------------- Economy
   const manageWorkers = (workers: GameUnit[], wanted: BuildingKind | null, tower: EnemyBuilding | null) => {
-    const gatherers = workers.filter((u) => !u.targetSite);
+    const gatherers = workers.filter((u) => !u.targetSite && u.task !== 'repair');
     const towerStone = (tower && buildings.nextTowerUpgrade(tower)?.stone) ?? 0;
     const stoneGoal = Math.max(40, wanted ? BUILDING_BLUEPRINTS[wanted].stoneCost : towerStone);
     const stone = resources.stone < stoneGoal && gatherers.length >= 4 ? 1 : 0;
@@ -356,6 +359,32 @@ export function createAiPlayer(
     }
   };
 
+  /** Catapults that have come home damaged get one worker each, and so does what is broken at home. */
+  const manageRepairs = (workers: GameUnit[], army: GameUnit[]) => {
+    for (const catapult of army) {
+      if (!isCatapult(catapult) || wave.has(catapult) || catapult.hp > catapult.maxHp * REPAIR_BELOW) continue;
+      if (dist(catapult.pos, keep) > HOME_RANGE || workers.some((u) => u.targetPatient === catapult)) continue;
+      const helper = nearest(
+        catapult.pos,
+        workers.filter((u) => !u.targetSite && !u.carryingKind && u.task !== 'repair'),
+        (u) => u.pos
+      );
+      if (helper) units.orderRepair(helper, catapult);
+    }
+
+    // One worker for each damaged building and ruin at home, but not in the middle of a fight
+    const foes = units.getFoes(team);
+    let busy = workers.filter((u) => u.task === 'repair').length;
+    for (const b of buildings.buildings) {
+      if (busy >= workers.length / 3) return;
+      if (b.team !== team || dist(b, keep) > HOME_RANGE || workers.some((u) => u.targetRepair === b)) continue;
+      if (b.destroyed ? !b.ruinMesh : b.hp > b.maxHp * REPAIR_BELOW) continue;
+      if (foes.some((f) => dist(f.pos, b) < BASE_THREAT_RANGE)) continue;
+      const helper = nearest(b, workers.filter((u) => !u.targetSite && !u.carryingKind && u.task !== 'repair'), (u) => u.pos);
+      if (helper && units.orderRepairBuilding(helper, b)) busy++;
+    }
+  };
+
   const manageTraining = (workers: GameUnit[], army: GameUnit[], wanted: BuildingKind | null) => {
     // One order at a time per building, so that no gold is tied up in a queue
     const idle = training.getQueues().filter((q) => q.items.length === 0);
@@ -376,17 +405,26 @@ export function createAiPlayer(
 
     // A catapult has to be saved up for, so the other soldiers wait. Not when an essential building waits for wood
     const catapultGoal = Math.min(skill.maxCatapults, Math.floor((count('knight') + count('archer')) / SOLDIERS_PER_CATAPULT));
-    if (reserved === 0 && hasBarracks && training.isUnlocked('catapult') && count('catapult') < catapultGoal) {
-      const barracks = idle.find((q) => q.building.trains.includes('catapult'));
-      if (barracks) training.enqueue(barracks.building, 'catapult');
-      return;
+    const smithy = idle.find((q) => q.building.trains.includes('catapult'));
+    if (reserved === 0 && smithy && training.isUnlocked('catapult') && count('catapult') < catapultGoal) {
+      if (!training.enqueue(smithy.building, 'catapult')) return;
     }
     const soldiers = idle
       .flatMap(({ building }) =>
         building.trains.filter((t) => t === 'knight' || t === 'archer').map((unitType) => ({ unitType, building }))
       )
       .sort((a, b) => count(a.unitType) - count(b.unitType));
+    // Leave room for catapults and priests, or the soldiers have eaten it all by the time those can be made.
+    // Only the ones that wait in a queue without food yet still need it
+    const foodToSave = (type: UnitType, max: number) => {
+      const fed =
+        army.filter((u) => u.unitType === type).length +
+        training.getQueues().filter((q) => q.started && q.items[0] === type).length;
+      return Math.max(0, max - fed) * UNIT_COSTS[type].food;
+    };
     for (const { unitType, building } of soldiers) {
+      const saved = foodToSave('catapult', skill.maxCatapults) + foodToSave('priest', skill.maxPriests);
+      if (foodUsed() + UNIT_COSTS[unitType].food > skill.maxFood - saved) continue;
       const other: UnitType = unitType === 'knight' ? 'archer' : 'knight';
       const canMakeOther = hasCompleted(other === 'knight' ? 'barracks' : 'archeryrange');
       if (canMakeOther && count(unitType) > count(other) + 1) continue; // Keep the army mixed
@@ -624,6 +662,7 @@ export function createAiPlayer(
       manageBuildings(workers, wanted);
       const tower = wanted ? null : nextTowerUpgrade(army.filter(isSoldier));
       manageTowers(tower);
+      manageRepairs(workers, army);
       manageWorkers(workers, wanted, tower);
       manageTraining(workers, army, wanted);
       manageArmy(army, own);

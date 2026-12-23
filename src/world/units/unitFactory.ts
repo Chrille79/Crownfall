@@ -292,7 +292,7 @@ export function createUnitFactory(world: UnitWorld) {
       if (u.axeObj) u.axeObj.visible = false;
       if (u.pickaxeObj) u.pickaxeObj.visible = false;
       if (u.hammerObj) u.hammerObj.visible = false;
-    } else if (u.task === 'to_build' || u.task === 'building') {
+    } else if (u.task === 'to_build' || u.task === 'building' || u.task === 'repair') {
       if (u.axeObj) u.axeObj.visible = false;
       if (u.pickaxeObj) u.pickaxeObj.visible = false;
       if (u.hammerObj) u.hammerObj.visible = true;
@@ -518,6 +518,8 @@ export function createUnitFactory(world: UnitWorld) {
       targetEnemyUnit: null,
       targetEnemyBuilding: null,
       targetPatient: null,
+      targetRepair: null,
+      resumeWork: false,
       healOrdered: false,
       pendingLog: null,
       pickupTimer: 0,
