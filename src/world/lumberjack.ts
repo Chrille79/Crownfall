@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { GLTFLoader, type GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import * as SkeletonUtils from 'three/examples/jsm/utils/SkeletonUtils.js';
+import { soundManager } from '../audio/soundManager';
 import { AssetBank, enhanceStylizedMaterial } from './assets';
 import type { ConstructionSite, ConstructionSystem } from './construction';
 import type { EconomyNodesManager, GoldMineNode, StoneQuarryNode } from './economyNodes';
@@ -8,7 +9,7 @@ import type { EnemyBuilding, EnemyBuildingsManager } from './enemyBuildings';
 import { WATER_Y } from './mapData';
 import type { SharedWorldUniforms } from './terrain';
 import type { GroundLog, HarvestableTree, InteractiveTreeManager } from './treeManager';
-import type { HexNavigation, WorldMapData } from './worldMap';
+import type { HexNavigation, StaticCollider, WorldMapData } from './worldMap';
 
 export type ResourceKind = 'wood' | 'stone' | 'gold';
 export type WorkerCommandMode = 'idle' | 'wood' | 'stone' | 'gold';
@@ -317,6 +318,8 @@ interface GameUnit {
   carryingKind: ResourceKind | null;
   carryingAmount: number;
   lastSwingNormTime: number;
+  stuckTimer: number;
+  lastProgressDist: number;
 }
 
 export async function buildLumberjackSystem(
@@ -324,6 +327,7 @@ export async function buildLumberjackSystem(
   sharedUniforms: SharedWorldUniforms,
   map: WorldMapData,
   nav: HexNavigation,
+  staticColliders: StaticCollider[],
   treeManager: InteractiveTreeManager,
   economyNodes: EconomyNodesManager,
   enemyBuildings: EnemyBuildingsManager,
@@ -479,6 +483,7 @@ export async function buildLumberjackSystem(
 
     const dist = from.distanceTo(to);
     const duration = Math.max(0.18, Math.min(0.85, dist / 28));
+    soundManager.playAt('bowShoot', from.x, from.z);
     arrows.push({
       mesh: arrowMesh,
       start: from.clone(),
@@ -495,12 +500,13 @@ export async function buildLumberjackSystem(
 
   const BASE_UNIT_SCALE = 0.88;
   let scaleMultiplier = 1.5;
+  const getUnitRadius = () => 0.50 * scaleMultiplier;
   const WALK_SPEED = 5.5;
   const SOLDIER_SPEED = 7.6;
   const CARRY_SPEED = 4.6;
   const CHOP_STAND_DIST = 1.48;
   const RESOURCE_PER_TRIP = 10;
-  const DROPOFF_REACH = 5.0;
+  const DROPOFF_REACH = 5.5;
 
   let nextUnitId = 1;
   const units: GameUnit[] = [];
@@ -581,10 +587,11 @@ export async function buildLumberjackSystem(
     onSelectionChange?.(selCount, totalBlue);
   };
 
-  const applyDamageToUnit = (target: GameUnit, damage: number) => {
+  const applyDamageToUnit = (target: GameUnit, damage: number, source: 'melee' | 'arrow' = 'melee') => {
     if (!target.alive) return;
     target.hp = Math.max(0, target.hp - damage);
     spawnImpactChips('blood', target.pos.x, target.pos.y, target.pos.z, 4, 0.75);
+    soundManager.playAt(source === 'arrow' ? 'arrowHit' : 'meleeHit', target.pos.x, target.pos.z);
 
     if (target.hp <= 0) {
       target.alive = false;
@@ -595,6 +602,7 @@ export async function buildLumberjackSystem(
       target.visionRing.visible = false;
       treeManager.releaseClaim(target.id);
       switchUnitAnim(target, 'death');
+      soundManager.playAt('unitDeath', target.pos.x, target.pos.z);
 
       if (target.team === 'red') {
         onEnemyKilled?.(25, new THREE.Vector3(target.pos.x, target.pos.y + 2.8, target.pos.z));
@@ -603,7 +611,7 @@ export async function buildLumberjackSystem(
     }
   };
 
-  const applyDamageToBuilding = (b: EnemyBuilding, damage: number) => {
+  const applyDamageToBuilding = (b: EnemyBuilding, damage: number, source: 'melee' | 'arrow' = 'melee') => {
     if (b.destroyed) return;
     const res = enemyBuildings.damageBuilding(b, damage);
     spawnImpactChips(
@@ -615,7 +623,11 @@ export async function buildLumberjackSystem(
       res.destroyedNow ? 1.85 : 1.0
     );
     if (res.destroyedNow) {
+      soundManager.playAt('buildingDestroyed', b.x, b.z);
+      window.setTimeout(() => soundManager.playAt('treeCreak', b.x, b.z, 0.9), 180);
       onBuildingDestroyed?.(b);
+    } else {
+      soundManager.playAt(source === 'arrow' ? 'arrowHit' : 'siegeHit', b.x, b.z);
     }
   };
 
@@ -838,6 +850,8 @@ export async function buildLumberjackSystem(
       carryingKind: null,
       carryingAmount: 0,
       lastSwingNormTime: 0,
+      stuckTimer: 0,
+      lastProgressDist: Infinity,
     };
     units.push(unit);
     return unit;
@@ -871,6 +885,8 @@ export async function buildLumberjackSystem(
 
   const assignUnitPath = (u: GameUnit, goalX: number, goalZ: number) => {
     u.pathQueue = nav.findPath(u.pos.x, u.pos.z, goalX, goalZ);
+    u.stuckTimer = 0;
+    u.lastProgressDist = Infinity;
     const first = u.pathQueue.shift();
     if (first) {
       u.moveTarget.set(first.x, Math.max(WATER_Y + 0.1, map.getTerrainHeight(first.x, first.z)), first.z);
@@ -879,32 +895,87 @@ export async function buildLumberjackSystem(
 
   const stopMoving = (u: GameUnit) => {
     u.pathQueue = [];
+    u.stuckTimer = 0;
+    u.lastProgressDist = Infinity;
     u.moveTarget.copy(u.pos);
   };
 
-  // Closest reachable spot at `dist` from a target, trying the unit's own side first
-  const findStandPoint = (u: GameUnit, x: number, z: number, dist: number, samples = 6) => {
-    const base = Math.atan2(u.pos.z - z, u.pos.x - x);
+  const isPointClearOfBuildings = (x: number, z: number, pad: number, ignoreX?: number, ignoreZ?: number) => {
+    for (let i = 0; i < staticColliders.length; i++) {
+      const c = staticColliders[i];
+      if (ignoreX !== undefined && ignoreZ !== undefined && Math.hypot(c.x - ignoreX, c.z - ignoreZ) < 1.5) {
+        continue;
+      }
+      if (Math.hypot(x - c.x, z - c.z) < c.radius + pad) return false;
+    }
+    const sites = construction.getSites();
+    for (let i = 0; i < sites.length; i++) {
+      const s = sites[i];
+      if (ignoreX !== undefined && ignoreZ !== undefined && Math.hypot(s.x - ignoreX, s.z - ignoreZ) < 1.5) {
+        continue;
+      }
+      if (Math.hypot(x - s.x, z - s.z) < 1.85 + pad) return false;
+    }
+    return true;
+  };
+
+  const isSpotClaimedByOther = (self: GameUnit, x: number, z: number, minClear: number) => {
+    const clearSq = minClear * minClear;
+    for (let i = 0; i < units.length; i++) {
+      const o = units[i];
+      if (!o.alive || o === self) continue;
+      const dx = o.pos.x - x;
+      const dz = o.pos.z - z;
+      if (dx * dx + dz * dz < clearSq) return true;
+      const endPt = o.pathQueue.length > 0 ? o.pathQueue[o.pathQueue.length - 1] : o.moveTarget;
+      const gx = endPt.x - x;
+      const gz = endPt.z - z;
+      if (gx * gx + gz * gz < clearSq) return true;
+    }
+    return false;
+  };
+
+  // Closest reachable spot at `dist` from a target, preferring unoccupied & building-clear slots!
+  const findStandPoint = (u: GameUnit, x: number, z: number, dist: number, samples = 12, preferredBase?: number) => {
+    const base = preferredBase ?? Math.atan2(u.pos.z - z, u.pos.x - x);
+    const unitR = getUnitRadius();
+    const pad = unitR * 0.85;
+    const clearR = unitR * 1.85;
+    let clearFallback: { x: number; z: number } | null = null;
+    let anyFallback: { x: number; z: number } | null = null;
     for (let k = 0; k < samples; k++) {
       const side = k % 2 === 0 ? -1 : 1;
       const ang = base + side * Math.ceil(k / 2) * ((Math.PI * 2) / samples);
       const p = { x: x + Math.cos(ang) * dist, z: z + Math.sin(ang) * dist };
-      if (nav.isReachable(u.pos.x, u.pos.z, p.x, p.z)) return p;
+      if (!nav.isReachable(u.pos.x, u.pos.z, p.x, p.z)) continue;
+      if (!anyFallback) anyFallback = p;
+      if (!isPointClearOfBuildings(p.x, p.z, pad, x, z)) continue;
+      if (!clearFallback) clearFallback = p;
+      if (!isSpotClaimedByOther(u, p.x, p.z, clearR)) return p;
     }
-    return null;
+    return clearFallback ?? anyFallback;
   };
 
-  const treeStandPoint = (u: GameUnit, t: HarvestableTree) => findStandPoint(u, t.x, t.z, CHOP_STAND_DIST);
-  const stoneStandPoint = (u: GameUnit, s: StoneQuarryNode) => findStandPoint(u, s.x, s.z, 2.25);
-  const siteStandPoint = (u: GameUnit, s: ConstructionSite) => findStandPoint(u, s.x, s.z, 2.65);
-  const mineStandPoint = (u: GameUnit, m: GoldMineNode) =>
-    nav.resolveReachable(u.pos.x, u.pos.z, m.entranceX, m.entranceZ, 5.0);
+  const treeStandPoint = (u: GameUnit, t: HarvestableTree) =>
+    findStandPoint(u, t.x, t.z, Math.max(CHOP_STAND_DIST, 0.72 + getUnitRadius() + 0.12), 10);
+  const stoneStandPoint = (u: GameUnit, s: StoneQuarryNode) =>
+    findStandPoint(u, s.x, s.z, Math.max(2.35, 1.35 + getUnitRadius() + 0.2), 12);
+  const siteStandPoint = (u: GameUnit, s: ConstructionSite) =>
+    findStandPoint(u, s.x, s.z, Math.max(2.75, 1.85 + getUnitRadius() + 0.2), 12);
+  const mineStandPoint = (u: GameUnit, m: GoldMineNode) => {
+    const entranceAng = Math.atan2(m.entranceZ - m.z, m.entranceX - m.x);
+    const mineDist = Math.max(4.15, Math.hypot(m.entranceX - m.x, m.entranceZ - m.z));
+    return (
+      findStandPoint(u, m.x, m.z, mineDist, 12, entranceAng) ??
+      nav.resolveReachable(u.pos.x, u.pos.z, m.entranceX, m.entranceZ, 5.5)
+    );
+  };
   const buildingStandPoint = (u: GameUnit, b: EnemyBuilding) =>
     (u.unitType === 'archer' ? findStandPoint(u, b.x, b.z, Math.max(8, u.attackRange - 2.0), 12) : null) ??
-    findStandPoint(u, b.x, b.z, b.radius + 1.4, 12);
+    findStandPoint(u, b.x, b.z, b.radius + getUnitRadius() + 0.65, 12);
 
   const buildingAttackRange = (u: GameUnit, b: EnemyBuilding) =>
-    u.unitType === 'archer' ? u.attackRange : b.radius + 2.2;
+    u.unitType === 'archer' ? u.attackRange : b.radius + getUnitRadius() + 1.55;
 
   const isInBuildingRange = (u: GameUnit, b: EnemyBuilding) =>
     Math.hypot(b.x - u.pos.x, b.z - u.pos.z) <= buildingAttackRange(u, b);
@@ -1147,6 +1218,7 @@ export async function buildLumberjackSystem(
       if (u.alive && u.team === 'blue') u.selected = true;
     }
     refreshSelectionRings();
+    soundManager.playUI('selectUnit');
   };
 
   const selectArmy = () => {
@@ -1156,6 +1228,7 @@ export async function buildLumberjackSystem(
       if (u.team === 'blue') u.selected = u.alive && u.unitType !== 'worker';
     }
     refreshSelectionRings();
+    soundManager.playUI('selectUnit');
   };
 
   const tmpProj = new THREE.Vector3();
@@ -1188,6 +1261,7 @@ export async function buildLumberjackSystem(
       if (u.team === 'blue') u.selected = insideSet.has(u);
     }
     refreshSelectionRings();
+    soundManager.playUI('selectUnit');
     return inside.length;
   };
 
@@ -1239,6 +1313,7 @@ export async function buildLumberjackSystem(
           if (u.team === 'blue') u.selected = u === clickedUnit;
         }
         refreshSelectionRings();
+        soundManager.playUI('selectUnit');
         return;
       }
     }
@@ -1258,6 +1333,7 @@ export async function buildLumberjackSystem(
       pingMat.color.set('#ef4444');
       pingRing.position.set(clickedEnemy.pos.x, clickedEnemy.pos.y + 0.25, clickedEnemy.pos.z);
       pingTimer = 0.65;
+      soundManager.playUI('orderAttack');
       for (const u of targets) {
         u.guardPos = null; // Explicit order: hold the ground where the fight ends
         assignUnitAttackUnit(u, clickedEnemy);
@@ -1276,6 +1352,7 @@ export async function buildLumberjackSystem(
       pingMat.color.set('#ef4444');
       pingRing.position.set(clickedBuilding.x, clickedBuilding.y + 0.25, clickedBuilding.z);
       pingTimer = 0.65;
+      soundManager.playUI('orderAttack');
       for (const u of targets) {
         if (assignUnitAttackBuilding(u, clickedBuilding)) u.guardPos = null;
         else orderMove(u, clickedBuilding.x, clickedBuilding.z);
@@ -1291,6 +1368,7 @@ export async function buildLumberjackSystem(
       pingMat.color.set('#facc15');
       pingRing.position.set(nearSite.x, nearSite.y + 0.25, nearSite.z);
       pingTimer = 0.65;
+      soundManager.playUI('orderMove');
       for (const w of workers) {
         if (!assignUnitToBuildSite(w, nearSite)) orderMove(w, nearSite.x, nearSite.z);
       }
@@ -1304,6 +1382,7 @@ export async function buildLumberjackSystem(
         pingMat.color.set('#facc15');
         pingRing.position.set(nearMine.x, nearMine.y + 0.25, nearMine.z);
         pingTimer = 0.65;
+        soundManager.playUI('orderMove');
         activeMode = 'gold';
         for (const u of workers) {
           if (u.carryingKind === 'gold') sendUnitToDeliver(u, 'gold', u.carryingAmount || RESOURCE_PER_TRIP);
@@ -1320,6 +1399,7 @@ export async function buildLumberjackSystem(
         pingMat.color.set('#cbd5e1');
         pingRing.position.set(nearStone.x, nearStone.y + 0.25, nearStone.z);
         pingTimer = 0.65;
+        soundManager.playUI('orderMove');
         activeMode = 'stone';
         for (const u of workers) {
           if (u.carryingKind === 'stone') sendUnitToDeliver(u, 'stone', u.carryingAmount || RESOURCE_PER_TRIP);
@@ -1336,6 +1416,7 @@ export async function buildLumberjackSystem(
         pingMat.color.set('#fbbf24');
         pingRing.position.set(clickedTree.x, clickedTree.y + 0.25, clickedTree.z);
         pingTimer = 0.65;
+        soundManager.playUI('orderMove');
         activeMode = 'wood';
         for (let i = 0; i < workers.length; i++) {
           const u = workers[i];
@@ -1355,16 +1436,22 @@ export async function buildLumberjackSystem(
       }
     }
 
-    // 6. Open ground -> Hex A* Move order in formation!
+    // 6. Open ground -> Hex A* Move order in clean non-overlapping RTS formation!
     pingMat.color.set('#6ee7b7');
     pingRing.position.set(clampedX, ty + 0.18, clampedZ);
     pingTimer = 0.65;
+    soundManager.playUI('orderMove');
+    const spacing = Math.max(2.15, getUnitRadius() * 2.55);
+    const cols = Math.ceil(Math.sqrt(targets.length));
+    const rows = Math.ceil(targets.length / cols);
     for (let i = 0; i < targets.length; i++) {
       const u = targets[i];
-      const ang = (i / Math.max(1, targets.length)) * Math.PI * 2;
-      const spread = targets.length > 1 ? 2.4 : 0;
-      const fx = Math.max(-map.halfMap + 4, Math.min(map.halfMap - 4, clampedX + Math.cos(ang) * spread));
-      const fz = Math.max(-map.halfMap + 4, Math.min(map.halfMap - 4, clampedZ + Math.sin(ang) * spread));
+      const col = i % cols;
+      const row = Math.floor(i / cols);
+      const ox = targets.length === 1 ? 0 : (col - (cols - 1) * 0.5) * spacing;
+      const oz = targets.length === 1 ? 0 : (row - (rows - 1) * 0.5) * spacing;
+      const fx = Math.max(-map.halfMap + 4, Math.min(map.halfMap - 4, clampedX + ox));
+      const fz = Math.max(-map.halfMap + 4, Math.min(map.halfMap - 4, clampedZ + oz));
       orderMove(u, fx, fz);
     }
   };
@@ -1412,7 +1499,8 @@ export async function buildLumberjackSystem(
 
   // Walks the current path; returns false once its end is reached
   const followPath = (u: GameUnit, spd: number, dt: number): boolean => {
-    if (Math.hypot(u.moveTarget.x - u.pos.x, u.moveTarget.z - u.pos.z) > 0.24) {
+    const popDist = u.pathQueue.length > 0 ? 1.35 : 0.42;
+    if (Math.hypot(u.moveTarget.x - u.pos.x, u.moveTarget.z - u.pos.z) > popDist) {
       moveUnitStep(u, u.moveTarget.x, u.moveTarget.z, spd, dt);
       return true;
     }
@@ -1615,7 +1703,8 @@ export async function buildLumberjackSystem(
                     null
                   );
                 } else {
-                  applyDamageToUnit(foe, u.attackDamage);
+                  soundManager.playAt('meleeSwing', u.pos.x, u.pos.z);
+                  applyDamageToUnit(foe, u.attackDamage, 'melee');
                 }
               }
             }
@@ -1648,7 +1737,8 @@ export async function buildLumberjackSystem(
                     b
                   );
                 } else {
-                  applyDamageToBuilding(b, u.attackDamage);
+                  soundManager.playAt('meleeSwing', u.pos.x, u.pos.z);
+                  applyDamageToBuilding(b, u.attackDamage, 'melee');
                 }
               }
             }
@@ -1664,20 +1754,97 @@ export async function buildLumberjackSystem(
           const dx = u.moveTarget.x - u.pos.x;
           const dz = u.moveTarget.z - u.pos.z;
           const dist = Math.hypot(dx, dz);
+          const unitRadNow = getUnitRadius();
 
-          if (dist > 0.24) {
-            switchUnitAnim(u, u.unitType === 'worker' ? 'walk' : 'run');
-            const spd =
-              u.unitType !== 'worker' ? SOLDIER_SPEED : u.carryingKind ? CARRY_SPEED : WALK_SPEED;
-            moveUnitStep(u, u.moveTarget.x, u.moveTarget.z, spd, dt);
+          // Generous arrival radius prevents units from orbiting shared waypoints, dropoffs or resource spots!
+          let arriveDist = u.pathQueue.length > 0 ? 1.35 : 0.44;
+          let withinWorkReach = false;
+          if (u.pathQueue.length === 0) {
+            if (u.task === 'carrying') {
+              arriveDist = 2.25;
+            } else if (u.task === 'to_gold' && u.targetMine) {
+              arriveDist = 1.2;
+              withinWorkReach =
+                Math.hypot(u.targetMine.entranceX - u.pos.x, u.targetMine.entranceZ - u.pos.z) <= 2.65 ||
+                Math.hypot(u.targetMine.x - u.pos.x, u.targetMine.z - u.pos.z) <= 4.9;
+            } else if (u.task === 'to_stone' && u.targetStone) {
+              arriveDist = 1.1;
+              withinWorkReach =
+                Math.hypot(u.targetStone.x - u.pos.x, u.targetStone.z - u.pos.z) <= 1.35 + unitRadNow + 0.95;
+            } else if (u.task === 'to_tree' && u.targetTree) {
+              arriveDist = 0.95;
+              withinWorkReach =
+                Math.hypot(u.targetTree.x - u.pos.x, u.targetTree.z - u.pos.z) <= 0.72 + unitRadNow + 0.85;
+            } else if (u.task === 'to_build' && u.targetSite) {
+              arriveDist = 1.2;
+              withinWorkReach =
+                Math.hypot(u.targetSite.x - u.pos.x, u.targetSite.z - u.pos.z) <= 1.85 + unitRadNow + 1.0;
+            }
+          }
 
-            // Soldiers walking past an enemy auto-engage if very close (< 9m)!
-            if (u.task === 'walk' && u.team === 'blue' && u.unitType !== 'worker') {
-              const bumpEnemy = findFoeToEngage(u, 8.5);
-              if (bumpEnemy) assignUnitAttackUnit(u, bumpEnemy);
+          const shouldMove = dist > arriveDist && !withinWorkReach;
+          if (shouldMove) {
+            // Track progress so no unit ever orbits or wedges endlessly!
+            if (dist < u.lastProgressDist - 0.06) {
+              u.lastProgressDist = dist;
+              u.stuckTimer = Math.max(0, u.stuckTimer - dt * 2.0);
+            } else {
+              u.stuckTimer += dt;
+            }
+
+            if (u.task === 'walk' && u.pathQueue.length === 0 && u.stuckTimer > 0.35 && dist < unitRadNow * 5.0) {
+              stopMoving(u);
+              u.task = 'idle';
+              switchUnitAnim(u, 'idle');
+            } else if (u.task === 'carrying' && u.stuckTimer > 0.55 && dist < 4.2) {
+              // Close enough to dropoff while another worker is right there: deliver cleanly!
+              stopMoving(u);
+            } else if (u.stuckTimer > 0.7 && u.pathQueue.length > 0 && dist < 3.0) {
+              // Skip crowded intermediate hex center
+              const nextPt = u.pathQueue.shift()!;
+              u.stuckTimer = 0;
+              u.lastProgressDist = Infinity;
+              u.moveTarget.set(
+                nextPt.x,
+                Math.max(WATER_Y + 0.1, map.getTerrainHeight(nextPt.x, nextPt.z)),
+                nextPt.z
+              );
+            } else if (
+              u.stuckTimer > 0.85 &&
+              (u.task === 'to_tree' || u.task === 'to_stone' || u.task === 'to_gold' || u.task === 'to_build')
+            ) {
+              // Repick an unoccupied angle around the resource/site!
+              u.stuckTimer = 0;
+              u.lastProgressDist = Infinity;
+              if (u.task === 'to_tree' && u.targetTree) {
+                const alt = treeStandPoint(u, u.targetTree);
+                if (alt) assignUnitPath(u, alt.x, alt.z);
+              } else if (u.task === 'to_stone' && u.targetStone) {
+                const alt = stoneStandPoint(u, u.targetStone);
+                if (alt) assignUnitPath(u, alt.x, alt.z);
+              } else if (u.task === 'to_gold' && u.targetMine) {
+                const alt = mineStandPoint(u, u.targetMine);
+                if (alt) assignUnitPath(u, alt.x, alt.z);
+              } else if (u.task === 'to_build' && u.targetSite) {
+                const alt = siteStandPoint(u, u.targetSite);
+                if (alt) assignUnitPath(u, alt.x, alt.z);
+              }
+            } else {
+              switchUnitAnim(u, u.unitType === 'worker' ? 'walk' : 'run');
+              const spd =
+                u.unitType !== 'worker' ? SOLDIER_SPEED : u.carryingKind ? CARRY_SPEED : WALK_SPEED;
+              moveUnitStep(u, u.moveTarget.x, u.moveTarget.z, spd, dt);
+
+              // Soldiers walking past an enemy auto-engage if very close (< 9m)!
+              if (u.task === 'walk' && u.team === 'blue' && u.unitType !== 'worker') {
+                const bumpEnemy = findFoeToEngage(u, 8.5);
+                if (bumpEnemy) assignUnitAttackUnit(u, bumpEnemy);
+              }
             }
           } else if (u.pathQueue.length > 0) {
             const nextPt = u.pathQueue.shift()!;
+            u.stuckTimer = 0;
+            u.lastProgressDist = Infinity;
             u.moveTarget.set(
               nextPt.x,
               Math.max(WATER_Y + 0.1, map.getTerrainHeight(nextPt.x, nextPt.z)),
@@ -1695,6 +1862,7 @@ export async function buildLumberjackSystem(
 
               const normTime = (u.actions.hammer.time % hammerDur) / hammerDur;
               if (u.lastSwingNormTime < 0.45 && normTime >= 0.45) {
+                soundManager.playAt('hammer', u.targetSite.x, u.targetSite.z);
                 spawnImpactChips(
                   'wood',
                   (u.pos.x + u.targetSite.x) * 0.5,
@@ -1735,17 +1903,22 @@ export async function buildLumberjackSystem(
 
               const normTime = (u.actions.chop.time % chopDur) / chopDur;
               if (u.lastSwingNormTime < 0.42 && normTime >= 0.42) {
-                const swingX = u.targetTree.x - u.pos.x;
-                const swingZ = u.targetTree.z - u.pos.z;
+                const tx = u.targetTree.x;
+                const tz = u.targetTree.z;
+                const swingX = tx - u.pos.x;
+                const swingZ = tz - u.pos.z;
                 const res = treeManager.hitTree(u.targetTree, swingX, swingZ);
+                soundManager.playAt('chop', tx, tz);
                 spawnImpactChips(
                   'wood',
-                  (u.pos.x + u.targetTree.x) * 0.5,
+                  (u.pos.x + tx) * 0.5,
                   u.targetTree.y,
-                  (u.pos.z + u.targetTree.z) * 0.5,
+                  (u.pos.z + tz) * 0.5,
                   res.felled ? 9 : 5
                 );
                 if (res.felled && res.log) {
+                  soundManager.playAt('treeCreak', tx, tz);
+                  window.setTimeout(() => soundManager.playAt('treeThud', tx, tz), 380);
                   u.targetTree = null;
                   u.pendingLog = res.log;
                   u.pickupTimer = 0.62;
@@ -1767,6 +1940,7 @@ export async function buildLumberjackSystem(
               const normTime = (u.actions.pickaxe.time % pickDur) / pickDur;
               if (u.lastSwingNormTime < 0.45 && normTime >= 0.45) {
                 u.miningHits++;
+                soundManager.playAt('mine', u.targetStone.x, u.targetStone.z);
                 spawnImpactChips(
                   'stone',
                   (u.pos.x + u.targetStone.x) * 0.5,
@@ -1795,6 +1969,7 @@ export async function buildLumberjackSystem(
               const normTime = (u.actions.pickaxe.time % pickDur) / pickDur;
               if (u.lastSwingNormTime < 0.45 && normTime >= 0.45) {
                 u.miningHits++;
+                soundManager.playAt('mine', u.targetMine.x, u.targetMine.z);
                 spawnImpactChips(
                   'gold',
                   (u.pos.x + u.targetMine.x) * 0.5,
@@ -1817,7 +1992,194 @@ export async function buildLumberjackSystem(
             switchUnitAnim(u, 'idle');
           }
         }
+      }
 
+      // 2.5. Hitbox Collision & Separation Solver (Unit-vs-Unit + Buildings + Trees + Rocks)
+      const unitR = getUnitRadius();
+      const minUnitDist = unitR * 2.02;
+      const minUnitDistSq = minUnitDist * minUnitDist;
+      const isAnchored = (u: GameUnit) =>
+        u.task === 'chopping' ||
+        u.task === 'mining_stone' ||
+        u.task === 'mining_gold' ||
+        u.task === 'building' ||
+        u.task === 'picking_up';
+      const isMoving = (u: GameUnit) =>
+        u.pathQueue.length > 0 || Math.hypot(u.moveTarget.x - u.pos.x, u.moveTarget.z - u.pos.z) > 0.32;
+
+      const tryApplyPush = (u: GameUnit, dx: number, dz: number, forceOut = false) => {
+        const nx = Math.max(-map.halfMap + 3.5, Math.min(map.halfMap - 3.5, u.pos.x + dx));
+        const nz = Math.max(-map.halfMap + 3.5, Math.min(map.halfMap - 3.5, u.pos.z + dz));
+        if (forceOut || nav.isWalkablePoint(nx, nz, u.pos.y)) {
+          u.pos.x = nx;
+          u.pos.z = nz;
+        }
+      };
+
+      // Pass A: Unit-vs-Unit circle hitbox separation (3 iterations, zero whirlpool spin!)
+      for (let iter = 0; iter < 3; iter++) {
+        for (let i = 0; i < units.length; i++) {
+          const u = units[i];
+          if (!u.alive) continue;
+          for (let j = i + 1; j < units.length; j++) {
+            const v = units[j];
+            if (!v.alive) continue;
+            let dx = v.pos.x - u.pos.x;
+            let dz = v.pos.z - u.pos.z;
+            const dSq = dx * dx + dz * dz;
+            if (dSq >= minUnitDistSq) continue;
+
+            let dist = Math.sqrt(dSq);
+            if (dist < 0.001) {
+              const ang = ((u.id * 7 + v.id * 13) % 12) * (Math.PI / 6);
+              dx = Math.cos(ang);
+              dz = Math.sin(ang);
+              dist = 1.0;
+            }
+            const nx = dx / dist;
+            const nz = dz / dist;
+            const overlap = (minUnitDist - dist) * 0.85;
+
+            const aU = isAnchored(u);
+            const aV = isAnchored(v);
+            const mU = isMoving(u);
+            const mV = isMoving(v);
+
+            let wU = 0.5;
+            let wV = 0.5;
+            if (aU && !aV) {
+              wU = 0.12;
+              wV = 0.88;
+            } else if (!aU && aV) {
+              wU = 0.88;
+              wV = 0.12;
+            } else if (!mU && mV) {
+              wU = 0.22;
+              wV = 0.78;
+            } else if (mU && !mV) {
+              wU = 0.78;
+              wV = 0.22;
+            }
+
+            tryApplyPush(u, -nx * overlap * wU, -nz * overlap * wU);
+            tryApplyPush(v, nx * overlap * wV, nz * overlap * wV);
+
+            // Only sidestep if units are walking in genuinely OPPOSITE directions (never spin same-goal clusters!)
+            if (iter === 0 && mU && mV) {
+              const ux = u.moveTarget.x - u.pos.x;
+              const uz = u.moveTarget.z - u.pos.z;
+              const vx = v.moveTarget.x - v.pos.x;
+              const vz = v.moveTarget.z - v.pos.z;
+              const uLen = Math.hypot(ux, uz) || 1;
+              const vLen = Math.hypot(vx, vz) || 1;
+              const headOnDot = (ux * vx + uz * vz) / (uLen * vLen);
+              if (headOnDot < -0.35) {
+                const side = overlap * 0.18;
+                // Deterministic right-hand passing relative to each unit's own forward direction
+                tryApplyPush(u, (-uz / uLen) * side, (ux / uLen) * side);
+                tryApplyPush(v, (-vz / vLen) * side, (vx / vLen) * side);
+              }
+            }
+
+            // Classic Warcraft III group arrival: settle cleanly next to an idle buddy at destination
+            if (iter === 0) {
+              if (
+                u.task === 'walk' &&
+                u.pathQueue.length === 0 &&
+                !mV &&
+                Math.hypot(u.moveTarget.x - u.pos.x, u.moveTarget.z - u.pos.z) < minUnitDist * 1.8
+              ) {
+                stopMoving(u);
+                u.task = 'idle';
+                switchUnitAnim(u, 'idle');
+              }
+              if (
+                v.task === 'walk' &&
+                v.pathQueue.length === 0 &&
+                !mU &&
+                Math.hypot(v.moveTarget.x - v.pos.x, v.moveTarget.z - v.pos.z) < minUnitDist * 1.8
+              ) {
+                stopMoving(v);
+                v.task = 'idle';
+                switchUnitAnim(v, 'idle');
+              }
+            }
+          }
+        }
+      }
+
+      // Pass B: Solid Obstacle Hitboxes (Buildings, Construction Sites, Stone Quarries, Standing Trees)
+      const sites = construction.getSites();
+      const pushOutFromCircle = (u: GameUnit, ox: number, oz: number, obsR: number) => {
+        const minD = obsR + unitR;
+        const dx = u.pos.x - ox;
+        const dz = u.pos.z - oz;
+        if (Math.abs(dx) >= minD || Math.abs(dz) >= minD) return;
+        const dSq = dx * dx + dz * dz;
+        if (dSq >= minD * minD) return;
+
+        let dist = Math.sqrt(dSq);
+        let nx = 1;
+        let nz = 0;
+        if (dist > 0.001) {
+          nx = dx / dist;
+          nz = dz / dist;
+        } else {
+          const ang = (u.id % 8) * (Math.PI / 4);
+          nx = Math.cos(ang);
+          nz = Math.sin(ang);
+        }
+        const push = minD - dist + 0.01;
+        // Always push out of a solid building even if current spot was slightly inside blocked hex
+        tryApplyPush(u, nx * push, nz * push, true);
+
+        // Smooth corner slide toward moveTarget so units glide cleanly around houses!
+        if (isMoving(u)) {
+          const gx = u.moveTarget.x - u.pos.x;
+          const gz = u.moveTarget.z - u.pos.z;
+          const tx = -nz;
+          const tz = nx;
+          const dir = gx * tx + gz * tz >= 0 ? 1 : -1;
+          const slide = Math.min(0.18, push * 0.55);
+          tryApplyPush(u, tx * dir * slide, tz * dir * slide);
+        }
+      };
+
+      for (let iter = 0; iter < 2; iter++) {
+        for (let i = 0; i < units.length; i++) {
+          const u = units[i];
+          if (!u.alive) continue;
+
+          // 1. Map buildings (Keeps, Towers, Mills, Barracks, Houses, Gold Mines, Ruins)
+          for (let c = 0; c < staticColliders.length; c++) {
+            const col = staticColliders[c];
+            pushOutFromCircle(u, col.x, col.z, col.radius);
+          }
+
+          // 2. Player-constructed buildings & scaffolding
+          for (let s = 0; s < sites.length; s++) {
+            const site = sites[s];
+            pushOutFromCircle(u, site.x, site.z, 1.85);
+          }
+
+          // 3. Stone quarry boulders
+          for (let s = 0; s < economyNodes.stoneNodes.length; s++) {
+            const st = economyNodes.stoneNodes[s];
+            if (st.remaining > 0) pushOutFromCircle(u, st.x, st.z, 1.35);
+          }
+
+          // 4. Standing trees
+          for (let t = 0; t < treeManager.trees.length; t++) {
+            const tr = treeManager.trees[t];
+            if (tr.state === 'standing') pushOutFromCircle(u, tr.x, tr.z, 0.68);
+          }
+        }
+      }
+
+      // Sync final resolved positions, heights & visual rings to 3D scene
+      for (let i = 0; i < units.length; i++) {
+        const u = units[i];
+        if (!u.alive) continue;
         const groundY = Math.max(WATER_Y + 0.08, map.getTerrainHeight(u.pos.x, u.pos.z));
         u.pos.y += (groundY - u.pos.y) * Math.min(1, dt * 14);
         u.root.position.copy(u.pos);
@@ -1853,9 +2215,11 @@ export async function buildLumberjackSystem(
           group.remove(a.mesh);
           arrows.splice(i, 1);
           if (a.targetUnit && a.targetUnit.alive) {
-            applyDamageToUnit(a.targetUnit, a.damage);
+            applyDamageToUnit(a.targetUnit, a.damage, 'arrow');
           } else if (a.targetBuilding && !a.targetBuilding.destroyed) {
-            applyDamageToBuilding(a.targetBuilding, a.damage);
+            applyDamageToBuilding(a.targetBuilding, a.damage, 'arrow');
+          } else {
+            soundManager.playAt('arrowHit', a.end.x, a.end.z, 0.7);
           }
         }
       }

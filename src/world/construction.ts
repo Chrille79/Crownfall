@@ -104,6 +104,7 @@ export interface ConstructionSystem {
   hasCompletedBarracks: () => boolean;
   getBarracksSpawnPoint: () => THREE.Vector3 | null;
   getExtraLumberDropoffs: () => THREE.Vector3[];
+  getSites: () => readonly ConstructionSite[];
   hitTestCompletedBuilding: (wx: number, wz: number) => BuildingKind | null;
   update: (dt: number) => void;
 }
@@ -391,6 +392,9 @@ export function createConstructionSystem(
       return sites
         .filter((s) => s.completed && s.kind === 'lumbermill')
         .map((s) => new THREE.Vector3(s.x + 2.5, s.y, s.z + 2.5));
+    },
+    getSites() {
+      return sites;
     },
     hitTestCompletedBuilding(wx, wz) {
       for (const s of sites) {

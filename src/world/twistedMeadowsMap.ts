@@ -18,7 +18,12 @@ import type { SharedWorldUniforms } from './terrain';
 import { createEconomyNodesManager } from './economyNodes';
 import { createEnemyBuildingsManager } from './enemyBuildings';
 import { createInteractiveTreeManager } from './treeManager';
-import { WorldMapData, createHexGridQueries } from './worldMap';
+import {
+  StaticCollider,
+  WorldMapData,
+  computeBuildingColliderRadius,
+  createHexGridQueries,
+} from './worldMap';
 
 // ============================================================================
 // TWISTED MEADOWS (220×220 m Classic Warcraft III 1v1 Skirmish Map)
@@ -537,6 +542,7 @@ export function buildTwistedMeadowsProps(
   };
 
   const buildBlockers: BuildBlocker[] = [];
+  const colliders: StaticCollider[] = [];
   const placeModel = (
     assetPath: string,
     x: number,
@@ -556,6 +562,8 @@ export function buildTwistedMeadowsProps(
       addExcl(x, z, exclRadius);
       if (assetPath.startsWith('buildings/')) buildBlockers.push({ x, z, r: exclRadius });
     }
+    const colR = computeBuildingColliderRadius(assetPath, scale);
+    if (colR > 0) colliders.push({ x, z, radius: colR });
     return { obj, y };
   };
 
@@ -1079,6 +1087,7 @@ export function buildTwistedMeadowsProps(
 
   return {
     buildBlockers,
+    colliders,
     group,
     mountainPinesGroup,
     chimneyPositions,

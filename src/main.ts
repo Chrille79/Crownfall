@@ -5,6 +5,7 @@ import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment
 import { bloom } from 'three/examples/jsm/tsl/display/BloomNode.js';
 import { ao } from 'three/examples/jsm/tsl/display/GTAONode.js';
 
+import { soundManager } from './audio/soundManager';
 import { createRTSCamera } from './controls/rtsCamera';
 import { createMinimap } from './ui/minimap';
 import { createAssetBank } from './world/assets';
@@ -41,10 +42,11 @@ import {
   getTwistedMeadowsMap,
 } from './world/twistedMeadowsMap';
 import { KAYKIT_WATER_ASSETS, WaterSystem, buildWaterSystem } from './world/water';
-import { MapId, WorldMapData, createHexNavigation, getDemoValleyMap } from './world/worldMap';
+import { HexNavigation, MapId, WorldMapData, createHexNavigation, getDemoValleyMap } from './world/worldMap';
 
 interface ActiveMapRuntime {
   map: WorldMapData;
+  nav: HexNavigation;
   root: THREE.Group;
   terrain: TerrainResult;
   kaykitTerrain: THREE.Group;
@@ -180,12 +182,15 @@ async function bootstrap() {
     if (kind === 'wood') {
       bumpEl(resWoodEl);
       spawnFloatingPopup(`+${amount} 🪵`, '#bbf7d0', worldPos);
+      soundManager.playAt('dropoffWood', worldPos.x, worldPos.z);
     } else if (kind === 'stone') {
       bumpEl(resStoneEl);
       spawnFloatingPopup(`+${amount} 🪨`, '#e2e8f0', worldPos);
+      soundManager.playAt('dropoffStone', worldPos.x, worldPos.z);
     } else {
       bumpEl(resGoldEl);
       spawnFloatingPopup(`+${amount} 🪙`, '#fde047', worldPos);
+      soundManager.playAt('dropoffGold', worldPos.x, worldPos.z);
     }
     refreshEconomyUI();
   };
@@ -221,6 +226,9 @@ async function bootstrap() {
 
   // Shared live TSL shader uniforms & persistent FoW texture synchronized across terrain, buildings, foliage, water & units
   const sharedUniforms: SharedWorldUniforms = createSharedWorldUniforms();
+
+  // Preload curated medieval RTS sound effects asynchronously in background
+  soundManager.preload();
 
   // 2. Build Atmosphere & Clickable RTS Minimap
   const atmosphere = buildAtmosphere(scene, sharedUniforms);
@@ -322,7 +330,7 @@ async function bootstrap() {
     hpBarsLayerEl.innerHTML = '';
     hpBarDom.clear();
 
-    const nav = createHexNavigation(map);
+    const nav = createHexNavigation(map, worldProps.colliders);
     const { keepDropoffPos, treeManager, economyNodes, buildBlockers } = worldProps;
     const isWithin = (o: { x: number; z: number }, x: number, z: number, dist: number) =>
       Math.hypot(o.x - x, o.z - z) < dist;
@@ -350,6 +358,7 @@ async function bootstrap() {
         }
         const msg = bp.foodBonus > 0 ? `${bp.name} klar! +${bp.foodBonus} 🌾` : `${bp.name} klar!`;
         spawnFloatingPopup(msg, '#86efac', new THREE.Vector3(site.x, site.y + 4.0, site.z));
+        soundManager.playAt('buildDone', site.x, site.z);
         refreshEconomyUI();
       }
     );
@@ -360,6 +369,7 @@ async function bootstrap() {
       sharedUniforms,
       map,
       nav,
+      worldProps.colliders,
       worldProps.treeManager,
       worldProps.economyNodes,
       worldProps.enemyBuildings,
@@ -380,6 +390,7 @@ async function bootstrap() {
         if (destroyedBldg.isKeep) {
           victoryTextEl.textContent = `${destroyedBldg.name} har fallit i ruiner – du vann slaget om ${map.name}!`;
           victoryOverlayEl.classList.remove('hidden');
+          soundManager.playUI('victory');
         }
       },
       (bountyGold, worldPos) => {
@@ -406,6 +417,7 @@ async function bootstrap() {
 
     activeRuntime = {
       map,
+      nav,
       root,
       terrain,
       kaykitTerrain,
@@ -512,6 +524,12 @@ async function bootstrap() {
     atmosphere.setCloudsVisible(cloudsEnabled);
   });
 
+  const audioToggle = document.getElementById('toggle-audio') as HTMLInputElement;
+  audioToggle.addEventListener('change', () => {
+    soundManager.setEnabled(audioToggle.checked);
+    if (audioToggle.checked) soundManager.playUI('uiClick');
+  });
+
   // Worker resource assignment, select-all & camera focus controls
   unitButtons.forEach((btn) => {
     btn.addEventListener('click', () => {
@@ -575,6 +593,7 @@ async function bootstrap() {
       const t = tabBtn.dataset.cmdTab as 'build' | 'train';
       activeRuntime?.construction.cancelPlacement();
       setCommandTab(t);
+      soundManager.playUI('uiClick');
       refreshEconomyUI();
     });
   });
@@ -589,6 +608,7 @@ async function bootstrap() {
       const kind = btn.dataset.build as BuildingKind;
       const bp = BUILDING_BLUEPRINTS[kind];
       if (resources.wood < bp.woodCost || resources.stone < bp.stoneCost) return;
+      soundManager.playUI('uiClick');
       if (activeRuntime.construction.getPlacingKind() === kind) {
         activeRuntime.construction.cancelPlacement();
       } else {
@@ -618,6 +638,7 @@ async function bootstrap() {
       resources.wood -= c.wood;
       activeRuntime.lumberjacks.spawnUnit(ut, spawnPt.x, spawnPt.z);
       if (ut !== 'worker') armyCount++;
+      soundManager.playUI('trainUnit');
       spawnFloatingPopup(`${c.label} tränad!`, '#93c5fd', new THREE.Vector3(spawnPt.x, spawnPt.y + 3.2, spawnPt.z));
       refreshEconomyUI();
     });
@@ -738,11 +759,13 @@ async function bootstrap() {
           if (resources.wood >= bp.woodCost && resources.stone >= bp.stoneCost) {
             const site = activeRuntime.construction.confirmPlacement();
             if (site) {
+              activeRuntime.nav.addObstacle(site.x, site.z, 1.95);
               resources.wood -= bp.woodCost;
               resources.stone -= bp.stoneCost;
               activeRuntime.lumberjacks.assignWorkerToBuild(site);
               const costLabel =
                 bp.stoneCost > 0 ? `-${bp.woodCost}🪵 -${bp.stoneCost}🪨` : `-${bp.woodCost}🪵`;
+              soundManager.playAt('buildPlace', site.x, site.z);
               spawnFloatingPopup(costLabel, '#fca5a5', new THREE.Vector3(site.x, site.y + 3.0, site.z));
               refreshEconomyUI();
             }
@@ -829,6 +852,8 @@ async function bootstrap() {
       : 0.0;
 
     rtsCamera.update(dt);
+    const camTarget = rtsCamera.getTarget();
+    soundManager.setListenerPosition(camTarget.x, camTarget.z, rtsCamera.getDistance());
     atmosphere.update(dt, elapsed);
 
     const cur = atmosphere.current;

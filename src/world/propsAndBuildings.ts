@@ -33,6 +33,7 @@ import type { SharedWorldUniforms } from './terrain';
 import { EconomyNodesManager, createEconomyNodesManager } from './economyNodes';
 import { EnemyBuildingsManager, createEnemyBuildingsManager } from './enemyBuildings';
 import { InteractiveTreeManager, createInteractiveTreeManager } from './treeManager';
+import { StaticCollider, computeBuildingColliderRadius } from './worldMap';
 
 export interface AnimatedPart {
   mesh: THREE.Object3D;
@@ -61,6 +62,7 @@ export interface BuildBlocker {
 
 export interface WorldPropsResult {
   buildBlockers: BuildBlocker[];
+  colliders: StaticCollider[];
   group: THREE.Group;
   mountainPinesGroup: THREE.Group;
   chimneyPositions: THREE.Vector3[];
@@ -208,6 +210,7 @@ export function buildWorldPropsAndBuildings(
   };
 
   const buildBlockers: BuildBlocker[] = [];
+  const colliders: StaticCollider[] = [];
   const placeModel = (
     relPath: string,
     x: number,
@@ -221,6 +224,7 @@ export function buildWorldPropsAndBuildings(
     const obj = bank.clone(relPath);
     const y = (yOverride !== undefined ? yOverride : getTerrainHeight(x, z)) - sink;
     obj.position.set(x, y, z);
+    const avgScale = Array.isArray(scale) ? (scale[0] + scale[2]) * 0.5 : scale;
     if (Array.isArray(scale)) {
       obj.scale.set(scale[0], scale[1], scale[2]);
     } else {
@@ -232,6 +236,8 @@ export function buildWorldPropsAndBuildings(
       registerExclusion(x, z, exclusionRadius);
       if (relPath.startsWith('buildings/')) buildBlockers.push({ x, z, r: exclusionRadius });
     }
+    const colR = computeBuildingColliderRadius(relPath, avgScale);
+    if (colR > 0) colliders.push({ x, z, radius: colR });
     return obj;
   };
 
@@ -993,6 +999,7 @@ export function buildWorldPropsAndBuildings(
 
   return {
     buildBlockers,
+    colliders,
     group,
     mountainPinesGroup,
     chimneyPositions,

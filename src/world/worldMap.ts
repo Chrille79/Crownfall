@@ -146,12 +146,45 @@ export function createHexGridQueries(cells: HexCell[], mapSize: number) {
   return { getCell, getNeighbor, getHeight, getNormal };
 }
 
+export interface StaticCollider {
+  x: number;
+  z: number;
+  radius: number;
+}
+
+/**
+ * Physical 2D circular collision footprint for KayKit buildings.
+ * Walkable surfaces (grain fields, bridges, gates) return 0 so units pass freely.
+ */
+export function computeBuildingColliderRadius(assetPath: string, scale: number): number {
+  if (!assetPath.startsWith('buildings/')) return 0;
+  if (
+    assetPath.includes('grain') ||
+    assetPath.includes('bridge') ||
+    assetPath.includes('_gate') ||
+    assetPath.includes('fence_')
+  ) {
+    return 0;
+  }
+  if (assetPath.includes('castle')) return scale * 1.1;
+  if (assetPath.includes('mine')) return scale * 0.78;
+  if (assetPath.includes('tower')) return scale * 0.56;
+  if (assetPath.includes('well')) return scale * 0.48;
+  if (assetPath.includes('windmill')) return scale * 0.62;
+  if (assetPath.includes('wall_straight')) return 1.5;
+  return scale * 0.64;
+}
+
 // ============================================================================
-// HEX NAVIGATION (A* around sheer cliffs & deep water, plus exact reachability)
+// HEX NAVIGATION (A* around sheer cliffs, deep water & buildings, plus reachability)
 // ============================================================================
 export interface HexNavigation {
   /** True if a unit standing at `from` can walk to `to`. */
   isReachable: (fromX: number, fromZ: number, toX: number, toZ: number) => boolean;
+  /** True if world point (x, z) is on passable terrain and not inside a blocked building hex. */
+  isWalkablePoint: (x: number, z: number, refHeight?: number) => boolean;
+  /** Dynamically mark a newly placed building footprint as blocked for Hex A* pathfinding. */
+  addObstacle: (x: number, z: number, radius: number) => void;
   /** `to` itself if reachable, otherwise the closest reachable hex center within maxDist of it. */
   resolveReachable: (
     fromX: number,
@@ -164,7 +197,10 @@ export interface HexNavigation {
   findPath: (startX: number, startZ: number, goalX: number, goalZ: number) => { x: number; z: number }[];
 }
 
-export function createHexNavigation(map: WorldMapData): HexNavigation {
+export function createHexNavigation(
+  map: WorldMapData,
+  initialObstacles: StaticCollider[] = []
+): HexNavigation {
   const cellAt = (wx: number, wz: number): HexCell | undefined => {
     const qf = ((Math.sqrt(3) / 3) * wx - (1 / 3) * wz) / HEX_R;
     const rf = ((2 / 3) * wz) / HEX_R;
@@ -180,8 +216,25 @@ export function createHexNavigation(map: WorldMapData): HexNavigation {
     return map.getHexCell(q, r);
   };
 
+  const blockedCells = new Set<HexCell>();
+  const markObstacleCells = (ox: number, oz: number, radius: number) => {
+    if (radius < 1.65) return;
+    const blockR = radius * 0.88;
+    for (const c of map.hexCells) {
+      if (Math.hypot(c.cx - ox, c.cz - oz) < blockR) {
+        blockedCells.add(c);
+      }
+    }
+  };
+  for (const obs of initialObstacles) {
+    markObstacleCells(obs.x, obs.z, obs.radius);
+  }
+
   const isCellPassable = (c: HexCell) =>
-    c.biome !== 'water' && c.biome !== 'stone_peak' && c.biome !== 'stone_grass_peak';
+    !blockedCells.has(c) &&
+    c.biome !== 'water' &&
+    c.biome !== 'stone_peak' &&
+    c.biome !== 'stone_grass_peak';
 
   // Symmetric between passable cells, which is what makes the region lookup below exact.
   const canStep = (from: HexCell, to: HexCell): boolean => {
@@ -194,22 +247,42 @@ export function createHexNavigation(map: WorldMapData): HexNavigation {
 
   // Flood fill: cells share a region id exactly when a unit can walk between them.
   const regionOf = new Map<HexCell, number>();
-  let regionCount = 0;
-  for (const seed of map.hexCells) {
-    if (!isCellPassable(seed) || regionOf.has(seed)) continue;
-    const region = regionCount++;
-    regionOf.set(seed, region);
-    const stack = [seed];
-    while (stack.length > 0) {
-      const cur = stack.pop()!;
-      for (let e = 0; e < 6; e++) {
-        const nb = map.getHexNeighbor(cur, e);
-        if (!nb || regionOf.has(nb) || !canStep(cur, nb)) continue;
-        regionOf.set(nb, region);
-        stack.push(nb);
+  const rebuildRegions = () => {
+    regionOf.clear();
+    let regionCount = 0;
+    for (const seed of map.hexCells) {
+      if (!isCellPassable(seed) || regionOf.has(seed)) continue;
+      const region = regionCount++;
+      regionOf.set(seed, region);
+      const stack = [seed];
+      while (stack.length > 0) {
+        const cur = stack.pop()!;
+        for (let e = 0; e < 6; e++) {
+          const nb = map.getHexNeighbor(cur, e);
+          if (!nb || regionOf.has(nb) || !canStep(cur, nb)) continue;
+          regionOf.set(nb, region);
+          stack.push(nb);
+        }
       }
     }
-  }
+  };
+  rebuildRegions();
+
+  const addObstacle = (x: number, z: number, radius: number) => {
+    const before = blockedCells.size;
+    markObstacleCells(x, z, radius);
+    if (blockedCells.size !== before) rebuildRegions();
+  };
+
+  const isWalkablePoint = (x: number, z: number, refHeight?: number): boolean => {
+    const c = cellAt(x, z);
+    if (!c || !isCellPassable(c)) return false;
+    if (refHeight !== undefined) {
+      const h = map.getTerrainHeight(x, z);
+      if (Math.abs(h - refHeight) > 1.25) return false;
+    }
+    return true;
+  };
 
   const nearestCell = (x: number, z: number, region: number | null, maxDist = Infinity): HexCell | null => {
     let best: HexCell | null = null;
@@ -303,7 +376,7 @@ export function createHexNavigation(map: WorldMapData): HexNavigation {
     return waypoints.reverse();
   };
 
-  return { isReachable, resolveReachable, findPath };
+  return { isReachable, isWalkablePoint, addObstacle, resolveReachable, findPath };
 }
 
 export function getDemoValleyMap(): WorldMapData {
