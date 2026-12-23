@@ -554,9 +554,9 @@ export function buildAtmosphere(
     img.src = url;
   };
 
-  loadKayKitSky('/assets/kaykit/skyboxes/skybox-day.png', daySkyNode);
-  loadKayKitSky('/assets/kaykit/skyboxes/skybox-morning.png', morningSkyNode);
-  loadKayKitSky('/assets/kaykit/skyboxes/skybox-night.png', nightSkyNode);
+  loadKayKitSky('assets/kaykit/skyboxes/skybox-day.png', daySkyNode);
+  loadKayKitSky('assets/kaykit/skyboxes/skybox-morning.png', morningSkyNode);
+  loadKayKitSky('assets/kaykit/skyboxes/skybox-night.png', nightSkyNode);
 
   const uSkyTop = uniform(current.skyTop.clone());
   const uSkyMid = uniform(current.skyMid.clone());

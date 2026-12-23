@@ -166,6 +166,8 @@ export function createGameMenu(options: GameMenuOptions): GameMenu {
     }
     options.onStart(setup);
   });
+  // The editor saves maps through the dev server, so it is of no use on the published page
+  byId('menu-editor').classList.toggle('hidden', !import.meta.env.DEV);
   byId('menu-editor').addEventListener('click', () => selected && options.onOpenEditor(selected.id));
   byId('menu-resume').addEventListener('click', resume);
   byId('menu-restart').addEventListener('click', options.onRestart);

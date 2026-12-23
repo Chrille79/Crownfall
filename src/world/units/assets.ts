@@ -3,21 +3,21 @@ import { GLTFLoader, type GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import { enhanceStylizedMaterial } from '../assets';
 import type { SharedWorldUniforms } from '../terrain';
 
-const WORKER_PATH = '/assets/kaykit/adventurers/Characters/gltf/Barbarian.glb';
-const KNIGHT_PATH = '/assets/kaykit/adventurers/Characters/gltf/Knight.glb';
-const RANGER_PATH = '/assets/kaykit/adventurers/Characters/gltf/Ranger.glb';
-const MAGE_PATH = '/assets/kaykit/adventurers/Characters/gltf/Mage.glb';
-const AXE_PATH = '/assets/kaykit/adventurers/Assets/gltf/axe_1handed.gltf';
-const SWORD_PATH = '/assets/kaykit/adventurers/Assets/gltf/sword_1handed.gltf';
-const SHIELD_PATH = '/assets/kaykit/adventurers/Assets/gltf/shield_round_color.gltf';
-const BOW_PATH = '/assets/kaykit/adventurers/Assets/gltf/bow_withString.gltf';
-const ARROW_PATH = '/assets/kaykit/adventurers/Assets/gltf/arrow_bow.gltf';
-const STAFF_PATH = '/assets/kaykit/adventurers/Assets/gltf/staff.gltf';
-const ANIM_GENERAL_PATH = '/assets/kaykit/animation/Animations/gltf/Rig_Medium/Rig_Medium_General.glb';
-const ANIM_MOVE_PATH = '/assets/kaykit/animation/Animations/gltf/Rig_Medium/Rig_Medium_MovementBasic.glb';
-const ANIM_TOOLS_PATH = '/assets/kaykit/animation/Animations/gltf/Rig_Medium/Rig_Medium_Tools.glb';
-const ANIM_MELEE_PATH = '/assets/kaykit/animation/Animations/gltf/Rig_Medium/Rig_Medium_CombatMelee.glb';
-const ANIM_RANGED_PATH = '/assets/kaykit/animation/Animations/gltf/Rig_Medium/Rig_Medium_CombatRanged.glb';
+const WORKER_PATH = 'assets/kaykit/adventurers/Characters/gltf/Barbarian.glb';
+const KNIGHT_PATH = 'assets/kaykit/adventurers/Characters/gltf/Knight.glb';
+const RANGER_PATH = 'assets/kaykit/adventurers/Characters/gltf/Ranger.glb';
+const MAGE_PATH = 'assets/kaykit/adventurers/Characters/gltf/Mage.glb';
+const AXE_PATH = 'assets/kaykit/adventurers/Assets/gltf/axe_1handed.gltf';
+const SWORD_PATH = 'assets/kaykit/adventurers/Assets/gltf/sword_1handed.gltf';
+const SHIELD_PATH = 'assets/kaykit/adventurers/Assets/gltf/shield_round_color.gltf';
+const BOW_PATH = 'assets/kaykit/adventurers/Assets/gltf/bow_withString.gltf';
+const ARROW_PATH = 'assets/kaykit/adventurers/Assets/gltf/arrow_bow.gltf';
+const STAFF_PATH = 'assets/kaykit/adventurers/Assets/gltf/staff.gltf';
+const ANIM_GENERAL_PATH = 'assets/kaykit/animation/Animations/gltf/Rig_Medium/Rig_Medium_General.glb';
+const ANIM_MOVE_PATH = 'assets/kaykit/animation/Animations/gltf/Rig_Medium/Rig_Medium_MovementBasic.glb';
+const ANIM_TOOLS_PATH = 'assets/kaykit/animation/Animations/gltf/Rig_Medium/Rig_Medium_Tools.glb';
+const ANIM_MELEE_PATH = 'assets/kaykit/animation/Animations/gltf/Rig_Medium/Rig_Medium_CombatMelee.glb';
+const ANIM_RANGED_PATH = 'assets/kaykit/animation/Animations/gltf/Rig_Medium/Rig_Medium_CombatRanged.glb';
 
 export interface CharacterAssets {
   workerGltf: GLTF;

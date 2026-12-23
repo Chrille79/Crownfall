@@ -1,5 +1,5 @@
-import { writeFile } from 'node:fs/promises';
-import { resolve } from 'node:path';
+import { readdir, rm, writeFile } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
 import { type Plugin, defineConfig } from 'vite';
 
 const MAPS_DIR = resolve(import.meta.dirname, 'src/maps');
@@ -48,8 +48,23 @@ function saveMaps(): Plugin {
   };
 }
 
+/** The model packs come in several formats. Only what the game loads, and the licenses, are published. */
+function leaveOutUnusedFormats(): Plugin {
+  return {
+    name: 'crownfall-leave-out-unused-formats',
+    apply: 'build',
+    async closeBundle() {
+      const dir = resolve(import.meta.dirname, 'dist/assets/kaykit');
+      const files = (await readdir(dir, { recursive: true, withFileTypes: true })).filter((f) => f.isFile());
+      const unused = files.filter((f) => !/\.(gltf|glb|bin|png|jpg)$|^License\.txt$/.test(f.name));
+      await Promise.all(unused.map((f) => rm(join(f.parentPath, f.name))));
+    },
+  };
+}
+
 export default defineConfig({
-  plugins: [saveMaps()],
+  base: './', // The published game is in a subfolder
+  plugins: [saveMaps(), leaveOutUnusedFormats()],
   server: {
     port: 5173,
     strictPort: true,

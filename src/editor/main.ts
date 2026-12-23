@@ -829,11 +829,11 @@ async function start() {
     const error = issues.find((i) => i.level === 'error');
     if (error) return toast(`Går inte att spela än: ${error.text}`);
     saveDraft();
-    location.href = `/?map=${DRAFT_MAP_ID}`;
+    location.href = `./?map=${DRAFT_MAP_ID}`;
   });
   $('ed-exit').addEventListener('click', () => {
     saveDraft();
-    location.href = openedId ? `/?map=${openedId}` : '/';
+    location.href = openedId ? `./?map=${openedId}` : './';
   });
   $('ed-add-camera').addEventListener('click', () => {
     const label = `Vy ${state.cameras.length + 1}`;

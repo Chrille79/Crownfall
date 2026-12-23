@@ -2,7 +2,7 @@ import * as THREE from 'three/webgpu';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { type SharedWorldUniforms, applyCrownfallMaterialNodes } from './tslShaders';
 
-const ASSET_BASE = '/assets/kaykit/medieval/Assets/gltf/';
+const ASSET_BASE = 'assets/kaykit/medieval/Assets/gltf/';
 
 export interface AssetBank {
   loadAll: (paths: string[], onProgress?: (loaded: number, total: number) => void) => Promise<void>;

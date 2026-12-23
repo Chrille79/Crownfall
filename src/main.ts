@@ -1242,7 +1242,7 @@ async function bootstrap() {
     onRestart: () => void restartMatch(),
     onQuit: quitToMenu,
     onOpenEditor: (id) => {
-      location.href = `/editor.html?map=${encodeURIComponent(id)}`;
+      location.href = `editor.html?map=${encodeURIComponent(id)}`;
     },
   });
   document.getElementById('btn-menu')!.addEventListener('click', pauseMatch);
