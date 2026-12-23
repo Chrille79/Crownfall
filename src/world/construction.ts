@@ -19,7 +19,7 @@ export interface BuildingBlueprint {
   woodCost: number;
   stoneCost: number;
   maxHp: number;
-  buildTimeSec: number;
+  buildTimeSec: number; // For a lone builder
   visionRadius: number;
   foodBonus: number;
   desc: string;
@@ -35,7 +35,7 @@ export const BUILDING_BLUEPRINTS: Record<BuildingKind, BuildingBlueprint> = {
     woodCost: 40,
     stoneCost: 0,
     maxHp: BUILDING_STATS.farm.maxHp,
-    buildTimeSec: 4.0,
+    buildTimeSec: 8,
     visionRadius: 15,
     foodBonus: BUILDING_STATS.farm.foodBonus,
     desc: '+6 Mat',
@@ -49,7 +49,7 @@ export const BUILDING_BLUEPRINTS: Record<BuildingKind, BuildingBlueprint> = {
     woodCost: 60,
     stoneCost: 30,
     maxHp: BUILDING_STATS.barracks.maxHp,
-    buildTimeSec: 5.5,
+    buildTimeSec: 11,
     visionRadius: 18,
     foodBonus: BUILDING_STATS.barracks.foodBonus,
     desc: 'Tränar Riddare',
@@ -63,7 +63,7 @@ export const BUILDING_BLUEPRINTS: Record<BuildingKind, BuildingBlueprint> = {
     woodCost: 60,
     stoneCost: 0,
     maxHp: BUILDING_STATS.archeryrange.maxHp,
-    buildTimeSec: 5.0,
+    buildTimeSec: 10,
     visionRadius: 18,
     foodBonus: BUILDING_STATS.archeryrange.foodBonus,
     desc: 'Tränar Bågskyttar',
@@ -77,7 +77,7 @@ export const BUILDING_BLUEPRINTS: Record<BuildingKind, BuildingBlueprint> = {
     woodCost: 60,
     stoneCost: 60,
     maxHp: BUILDING_STATS.church.maxHp,
-    buildTimeSec: 5.5,
+    buildTimeSec: 11,
     visionRadius: 18,
     foodBonus: BUILDING_STATS.church.foodBonus,
     desc: 'Tränar Präster',
@@ -91,7 +91,7 @@ export const BUILDING_BLUEPRINTS: Record<BuildingKind, BuildingBlueprint> = {
     woodCost: 30,
     stoneCost: 40,
     maxHp: BUILDING_STATS.tower.maxHp,
-    buildTimeSec: 4.5,
+    buildTimeSec: 9,
     visionRadius: 26,
     foodBonus: BUILDING_STATS.tower.foodBonus,
     desc: 'Skjuter fiender, stor sikt',
@@ -105,7 +105,7 @@ export const BUILDING_BLUEPRINTS: Record<BuildingKind, BuildingBlueprint> = {
     woodCost: 50,
     stoneCost: 0,
     maxHp: BUILDING_STATS.lumbermill.maxHp,
-    buildTimeSec: 4.2,
+    buildTimeSec: 8.5,
     visionRadius: 15,
     foodBonus: BUILDING_STATS.lumbermill.foodBonus,
     desc: 'Lämna Trä',

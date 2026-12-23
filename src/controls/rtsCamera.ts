@@ -10,6 +10,10 @@ export interface RTSCameraController {
   getTarget: () => THREE.Vector3;
   getDistance: () => number;
   getYaw: () => number;
+  /** Turns the view slowly by itself, as a backdrop for the menu. */
+  drift: (yaw: number) => void;
+  /** Whether the keyboard moves the camera. */
+  setKeysEnabled: (enabled: boolean) => void;
   update: (dt: number) => void;
   dispose: () => void;
 }
@@ -42,6 +46,7 @@ export function createRTSCamera(
   const MAX_PITCH = 1.24;
 
   const keys = new Set<string>();
+  let keysEnabled = true;
   let dragMode: 'none' | 'pending_left_pan' | 'pan' | 'orbit' = 'none';
   let downX = 0;
   let downY = 0;
@@ -60,7 +65,7 @@ export function createRTSCamera(
 
   const onKeyDown = (e: KeyboardEvent) => {
     if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
-    if (e.code === 'KeyA' && suppressKeyA?.()) return;
+    if (!keysEnabled || (e.code === 'KeyA' && suppressKeyA?.())) return;
     keys.add(e.code);
   };
 
@@ -218,6 +223,15 @@ export function createRTSCamera(
 
     getYaw() {
       return currentYaw;
+    },
+
+    drift(yaw: number) {
+      desiredYaw += yaw;
+    },
+
+    setKeysEnabled(enabled: boolean) {
+      keysEnabled = enabled;
+      keys.clear();
     },
 
     update(dt: number) {

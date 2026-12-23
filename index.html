@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Crownfall — Lookdev POC v0.1</title>
+    <title>Crownfall</title>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
@@ -18,20 +18,15 @@
         <div class="loading-card">
           <div class="loading-crest">⚔</div>
           <h1>CROWNFALL</h1>
-          <p class="loading-subtitle">Lordaeron Valley · Lookdev POC v0.1</p>
+          <p class="loading-subtitle">Bygg ditt rike · Försvara din krona</p>
           <div class="loading-bar-track">
             <div id="loading-bar-fill"></div>
           </div>
-          <p id="loading-status">Laddar KayKit-modeller…</p>
+          <p id="loading-status">Laddar…</p>
         </div>
       </div>
 
       <div id="perf-bar"></div>
-
-      <header id="title-badge">
-        <div class="badge-title">CROWNFALL</div>
-        <div class="badge-sub" id="map-subtitle">Twisted Meadows (1v1) · 220×220 m</div>
-      </header>
 
       <div id="resource-bar">
         <div class="res-pill" title="Trä — för att bygga byggnader (levereras till Brädgården)">
@@ -77,6 +72,7 @@
           <div class="victory-actions">
             <button id="btn-victory-continue" class="cam-btn active">Fortsätt spela</button>
             <button id="btn-victory-restart" class="cam-btn">Spela igen</button>
+            <button id="btn-victory-quit" class="cam-btn">Till menyn</button>
           </div>
         </div>
       </div>
@@ -86,11 +82,13 @@
         <div class="minimap-label" id="minimap-label">Twisted Meadows · 220×220 m</div>
       </div>
 
+      <button id="btn-menu" class="cam-btn" title="Pausa och öppna menyn (Esc)">☰ Meny</button>
+
+      <!-- Tools for building the game, shown when switched on in the settings -->
       <aside id="hud-panel">
         <div class="hud-section">
-          <div class="hud-label">Spelkarta</div>
+          <div class="hud-label">Byt karta direkt</div>
           <div class="cam-grid" id="map-buttons"></div>
-          <button id="btn-map-editor" class="cam-btn full-btn">✏️ Karteditor</button>
         </div>
 
         <div class="hud-section">
@@ -188,30 +186,6 @@
               <span>Hav / Vatten</span>
               <input type="checkbox" id="toggle-ocean" checked />
             </label>
-            <label class="toggle-row">
-              <span>SSAO (GTAO)</span>
-              <input type="checkbox" id="toggle-ssao" checked />
-            </label>
-            <label class="toggle-row">
-              <span>Bloom</span>
-              <input type="checkbox" id="toggle-bloom" checked />
-            </label>
-            <label class="toggle-row">
-              <span>Molnskuggor</span>
-              <input type="checkbox" id="toggle-clouds" checked />
-            </label>
-            <label class="toggle-row">
-              <span>Ljudeffekter</span>
-              <input type="checkbox" id="toggle-audio" checked />
-            </label>
-            <label class="toggle-row">
-              <span>Musik</span>
-              <input type="checkbox" id="toggle-music" checked />
-            </label>
-            <label class="toggle-row">
-              <span>Musikvolym</span>
-              <input type="range" id="music-volume" min="0" max="100" />
-            </label>
           </div>
         </div>
 
@@ -223,13 +197,12 @@
       <section id="command-card">
         <div id="control-groups-bar" class="hidden"></div>
         <div class="cmd-tabs">
-          <button data-cmd-tab="build" class="cmd-tab active">🔨 Bygg</button>
-          <button data-cmd-tab="train" class="cmd-tab">🏰 Träna</button>
-          <button id="btn-attack-move" class="cmd-tab cmd-amove-btn" title="Attack-Move (A): Vänsterklicka mål så slåss armén längs vägen">🎯 Anfall (A)</button>
+          <span id="cmd-title"></span>
+          <button id="btn-attack-move" class="cmd-tab cmd-amove-btn hidden" title="Attack-Move (A): Vänsterklicka mål så slåss armén längs vägen">🎯 Anfall (A)</button>
           <button id="btn-idle-workers" class="cmd-tab cmd-idle-btn hidden" title="Hoppa till nästa arbetare utan jobb">💤 Lediga (0)</button>
-          <button id="btn-select-army" class="cmd-tab cmd-army-btn" title="Markera alla Riddare, Bågskyttar & Präster">⚔️ Armé (0)</button>
+          <button id="btn-select-army" class="cmd-tab cmd-army-btn hidden" title="Markera alla Riddare, Bågskyttar & Präster">⚔️ Armé (0)</button>
         </div>
-        <div class="cmd-grid" id="cmd-panel-build">
+        <div class="cmd-grid hidden" id="cmd-panel-build">
           <button data-build="farm" class="cmd-btn" title="Ger +6 Mat + 2 vetefält">
             <span class="cmd-title">🌾 Väderkvarn</span>
             <span class="cmd-cost">40🪵 · +6 Mat</span>
@@ -278,18 +251,78 @@
         </div>
       </section>
 
-      <div id="controls-hint">
-        <span><b>Vänsterklick</b>: Välj / Nollställ</span>
-        <span>·</span>
-        <span><b>Vänsterdrag</b>: Flytta kamera</span>
-        <span>·</span>
-        <span><b>Ctrl + Vänster</b>: Markera flera</span>
-        <span>·</span>
-        <span><b>Högerklick</b>: Order / Rally</span>
-        <span>·</span>
-        <span><b>A</b>: Attack-Move</span>
-        <span>·</span>
-        <span><b>Ctrl/Shift + 1–5</b>: Grupper</span>
+      <div id="menu-overlay" class="hidden">
+        <section class="menu-card menu-start" data-screen="start">
+          <div class="menu-title">
+            <h1>CROWNFALL</h1>
+            <p>Bygg ditt rike · Försvara din krona</p>
+          </div>
+          <div class="menu-label">Karta</div>
+          <div id="menu-maps"></div>
+          <div class="menu-rows">
+            <div id="menu-opponents-row">
+              <div class="menu-label">Motståndare</div>
+              <div class="menu-choices" id="menu-opponents"></div>
+            </div>
+            <div>
+              <div class="menu-label">Svårighetsgrad</div>
+              <div class="menu-choices">
+                <button class="menu-choice" data-difficulty="easy">Lätt</button>
+                <button class="menu-choice" data-difficulty="normal">Normal</button>
+                <button class="menu-choice" data-difficulty="hard">Svår</button>
+              </div>
+            </div>
+          </div>
+          <p class="menu-hint" id="menu-difficulty-hint"></p>
+          <button id="menu-start" class="menu-btn primary">Starta match</button>
+          <div class="menu-links">
+            <button class="menu-btn" data-open="settings">Inställningar</button>
+            <button class="menu-btn" data-open="controls">Kontroller</button>
+            <button class="menu-btn" id="menu-editor">Karteditor</button>
+          </div>
+        </section>
+
+        <section class="menu-card" data-screen="pause">
+          <h2>Pausat</h2>
+          <button id="menu-resume" class="menu-btn primary">Fortsätt</button>
+          <button class="menu-btn" data-open="settings">Inställningar</button>
+          <button class="menu-btn" data-open="controls">Kontroller</button>
+          <button id="menu-restart" class="menu-btn">Börja om matchen</button>
+          <button id="menu-quit" class="menu-btn">Avsluta till menyn</button>
+        </section>
+
+        <section class="menu-card" data-screen="settings">
+          <h2>Inställningar</h2>
+          <div class="menu-label">Ljud</div>
+          <label class="toggle-row"><span>Musik</span><input type="checkbox" id="toggle-music" checked /></label>
+          <label class="toggle-row"><span>Musikvolym</span><input type="range" id="music-volume" min="0" max="100" /></label>
+          <label class="toggle-row"><span>Ljudeffekter</span><input type="checkbox" id="toggle-audio" checked /></label>
+          <label class="toggle-row"><span>Effektvolym</span><input type="range" id="sound-volume" min="0" max="100" value="65" /></label>
+          <div class="menu-label">Grafik</div>
+          <label class="toggle-row"><span>Mjuka skuggor i hörn (SSAO)</span><input type="checkbox" id="toggle-ssao" checked /></label>
+          <label class="toggle-row"><span>Ljussken (Bloom)</span><input type="checkbox" id="toggle-bloom" checked /></label>
+          <label class="toggle-row"><span>Molnskuggor</span><input type="checkbox" id="toggle-clouds" checked /></label>
+          <div class="menu-label">Övrigt</div>
+          <label class="toggle-row" title="Visar prestanda, kameravyer, dimma, tid på dygnet med mera"><span>Utvecklarverktyg</span><input type="checkbox" id="toggle-dev" /></label>
+          <button class="menu-btn primary" data-back>Tillbaka</button>
+        </section>
+
+        <section class="menu-card" data-screen="controls">
+          <h2>Kontroller</h2>
+          <dl class="menu-keys">
+            <dt>Vänsterklick</dt><dd>Välj en arbetare för att bygga, eller en byggnad för att träna</dd>
+            <dt>Ctrl + vänsterdrag</dt><dd>Markera flera; fler arbetare bygger snabbare</dd>
+            <dt>Högerklick</dt><dd>Ge order, eller sätt samlingspunkt</dd>
+            <dt>A</dt><dd>Anfall längs vägen</dd>
+            <dt>Ctrl/Shift + 1–5</dt><dd>Spara grupp</dd>
+            <dt>1–5</dt><dd>Välj grupp, två gånger för att hoppa dit</dd>
+            <dt>Vänsterdrag, WASD</dt><dd>Flytta kameran</dd>
+            <dt>Högerdrag, Q/E</dt><dd>Vrid kameran</dd>
+            <dt>Mushjul</dt><dd>Zooma</dd>
+            <dt>Esc</dt><dd>Avbryt, eller pausa</dd>
+          </dl>
+          <button class="menu-btn primary" data-back>Tillbaka</button>
+        </section>
       </div>
     </div>
     <script type="module" src="/src/main.ts"></script>

@@ -8,11 +8,13 @@ import { ao } from 'three/examples/jsm/tsl/display/GTAONode.js';
 import { musicPlayer } from './audio/musicPlayer';
 import { soundManager } from './audio/soundManager';
 import { createRTSCamera } from './controls/rtsCamera';
-import { type MapEntry, MAPS as SAVED_MAPS, getDraftEntry } from './maps';
+import { type MapEntry, MAPS as SAVED_MAPS, getDraftEntry, withOpponents } from './maps';
 import { DRAFT_MAP_ID } from './maps/draft';
+import { createGameMenu } from './ui/gameMenu';
 import { createMinimap } from './ui/minimap';
 import { createPerfBar } from './ui/perfBar';
-import { type AiPlayer, createAiPlayer } from './world/aiPlayer';
+import { rememberInputs } from './ui/rememberInputs';
+import { type AiPlayer, type Difficulty, createAiPlayer } from './world/aiPlayer';
 import { createAssetBank } from './world/assets';
 import { TimeOfDayPreset, buildAtmosphere } from './world/atmosphere';
 import {
@@ -53,7 +55,8 @@ import { KAYKIT_WATER_ASSETS, WaterSystem, buildWaterSystem } from './world/wate
 import { HexNavigation, WorldMapData, createHexNavigation } from './world/worldMap';
 
 const DEFAULT_MAP_ID = 'twisted_meadows';
-const START_MAP_ID = new URLSearchParams(location.search).get('map') ?? DEFAULT_MAP_ID;
+const REQUESTED_MAP_ID = new URLSearchParams(location.search).get('map');
+const START_MAP_ID = REQUESTED_MAP_ID ?? DEFAULT_MAP_ID;
 const draftEntry = START_MAP_ID === DRAFT_MAP_ID ? getDraftEntry() : null;
 const MAPS = draftEntry ? [draftEntry, ...SAVED_MAPS] : SAVED_MAPS;
 
@@ -93,7 +96,6 @@ async function bootstrap() {
   const loadingOverlay = document.getElementById('loading-overlay') as HTMLDivElement;
   const loadingFill = document.getElementById('loading-bar-fill') as HTMLDivElement;
   const loadingStatus = document.getElementById('loading-status') as HTMLParagraphElement;
-  const mapSubtitleEl = document.getElementById('map-subtitle') as HTMLDivElement;
   const minimapLabelEl = document.getElementById('minimap-label') as HTMLDivElement;
   const minimapCanvas = document.getElementById('minimap-canvas') as HTMLCanvasElement;
   const camButtonsWrap = document.getElementById('cam-buttons') as HTMLDivElement;
@@ -122,7 +124,8 @@ async function bootstrap() {
   const controlGroupsBarEl = document.getElementById('control-groups-bar') as HTMLDivElement;
   const cmdPanelBuild = document.getElementById('cmd-panel-build') as HTMLDivElement;
   const cmdPanelTrain = document.getElementById('cmd-panel-train') as HTMLDivElement;
-  const cmdTabs = document.querySelectorAll<HTMLButtonElement>('.cmd-tab[data-cmd-tab]');
+  const commandCardEl = document.getElementById('command-card') as HTMLElement;
+  const cmdTitleEl = document.getElementById('cmd-title') as HTMLSpanElement;
   const trainingStripEl = document.getElementById('training-strip') as HTMLDivElement;
   const idleWorkersBtn = document.getElementById('btn-idle-workers') as HTMLButtonElement;
   const buildBtns = document.querySelectorAll<HTMLButtonElement>('[data-build]');
@@ -193,15 +196,14 @@ async function bootstrap() {
     trainBtns.forEach((btn) => {
       const ut = btn.dataset.train as UnitType;
       const c = UNIT_COSTS[ut];
-      const trainers = (activeRuntime?.training.getQueues() ?? []).filter((q) => q.unitType === ut);
       const queue = pickQueue(ut);
-      btn.classList.toggle('hidden', !!selectedBuilding?.trains && selectedBuilding.trains !== ut);
+      btn.classList.toggle('hidden', selectedBuilding?.trains !== ut);
       btn.disabled = !queue || resources.gold < c.gold || resources.wood < c.wood;
-      if (trainers.length === 0) btn.title = `Kräver ${TRAINED_IN[ut]}`;
-      else if (!queue) btn.title = 'Kön är full';
+      if (!queue) btn.title = 'Kön är full';
       else btn.title = `Träna ${c.label} (${c.trainSeconds} s)`;
     });
     renderTrainingStrip();
+    syncCommandCard();
 
     if (placingKind) {
       const bp = BUILDING_BLUEPRINTS[placingKind];
@@ -334,8 +336,7 @@ async function bootstrap() {
     controlGroupsBarEl.classList.toggle('hidden', !any);
   };
 
-  // ---- Training queues & Rally Point 3D flag marker. With a building selected the panel is about that one.
-  const TRAINED_IN: Record<UnitType, string> = { worker: 'Slottet', knight: 'en Kasern', archer: 'en Skyttebana', priest: 'en Kyrka' };
+  // ---- Training queues & Rally Point 3D flag marker. Units are trained in the selected building.
   let selectedBuilding: EnemyBuilding | null = null;
   const buildingRing = new THREE.Mesh(
     new THREE.RingGeometry(0.94, 1, 48).rotateX(-Math.PI / 2),
@@ -422,67 +423,42 @@ async function bootstrap() {
       buildingRing.position.set(b.x, b.y + 0.14, b.z);
       buildingRing.scale.setScalar(b.radius + 1.2);
       activeRuntime?.units.selectOnly(null);
-      if (b.trains !== null) setCommandTab('train');
       soundManager.playUI('uiClick');
     }
     syncRallyVisual();
     refreshEconomyUI();
   };
 
-  /** Where the next unit of a kind goes: the selected building, or the one with the shortest queue. */
+  /** The queue of the selected building, if it trains this kind of unit and has room for one more. */
   const pickQueue = (ut: UnitType): TrainingQueue | null =>
-    (activeRuntime?.training.getQueues() ?? [])
-      .filter((q) => q.unitType === ut && q.count < MAX_TRAINING_QUEUE)
-      .filter((q) => !selectedBuilding?.trains || q.building === selectedBuilding)
-      .reduce<TrainingQueue | null>((a, b) => (!a || b.count - b.progress < a.count - a.progress ? b : a), null);
+    (activeRuntime?.training.getQueues() ?? []).find(
+      (q) => q.building === selectedBuilding && q.unitType === ut && q.count < MAX_TRAINING_QUEUE
+    ) ?? null;
 
   let progressFills: { queue: TrainingQueue; fill: HTMLElement }[] = [];
   const renderTrainingStrip = () => {
     trainingStripEl.innerHTML = '';
     progressFills = [];
-    const queues = activeRuntime?.training.getQueues() ?? [];
-    const addSlot = (queue: TrainingQueue, text: string, title: string, onClick: () => void, withProgress: boolean) => {
+    const queue = (activeRuntime?.training.getQueues() ?? []).find((q) => q.building === selectedBuilding);
+    if (!queue) return;
+    const { icon, label } = UNIT_COSTS[queue.unitType];
+    for (let i = 0; i < MAX_TRAINING_QUEUE; i++) {
+      const filled = i < queue.count;
       const el = document.createElement('button');
       el.className = 'train-slot';
-      el.textContent = text;
-      el.title = title;
-      el.addEventListener('click', onClick);
-      if (withProgress) {
+      el.textContent = filled ? icon : '';
+      el.title = filled ? `Avbryt ${label} (allt betalas tillbaka)` : '';
+      el.disabled = !filled;
+      el.addEventListener('click', () => activeRuntime?.training.cancel(queue.building, i));
+      if (i === 0 && filled) {
         const fill = document.createElement('span');
         fill.className = 'train-fill';
         el.appendChild(fill);
         progressFills.push({ queue, fill });
       }
       trainingStripEl.appendChild(el);
-      return el;
-    };
-    const selected = queues.find((q) => q.building === selectedBuilding);
-    const shown = selected ? [selected] : queues;
-    if (selected) {
-      const { icon, label } = UNIT_COSTS[selected.unitType];
-      const name = document.createElement('span');
-      name.className = 'train-name';
-      name.textContent = selected.building.name;
-      trainingStripEl.appendChild(name);
-      for (let i = 0; i < MAX_TRAINING_QUEUE; i++) {
-        const filled = i < selected.count;
-        const el = addSlot(
-          selected,
-          filled ? icon : '',
-          filled ? `Avbryt ${label} (allt betalas tillbaka)` : '',
-          () => activeRuntime?.training.cancel(selected.building, i),
-          i === 0 && filled
-        );
-        el.disabled = !filled;
-      }
-    } else {
-      for (const q of queues) {
-        const { icon } = UNIT_COSTS[q.unitType];
-        addSlot(q, q.count > 0 ? `${icon} ${q.count}` : icon, `Visa ${q.building.name}`, () => selectBuilding(q.building), q.count > 0)
-          .classList.toggle('idle', q.count === 0);
-      }
     }
-    if (shown.some((q) => q.count > 0 && !q.started)) {
+    if (queue.count > 0 && !queue.started) {
       const warn = document.createElement('span');
       warn.className = 'train-warning';
       warn.textContent = 'Behöver mer mat';
@@ -503,8 +479,9 @@ async function bootstrap() {
   let lastIdleWorkerId = -1;
   const refreshIdleWorkers = () => {
     const count = idleWorkers().length;
+    const wasHidden = idleWorkersBtn.classList.contains('hidden');
     idleWorkersBtn.textContent = `💤 Lediga (${count})`;
-    idleWorkersBtn.classList.toggle('hidden', count === 0);
+    if (idleWorkersBtn.classList.toggle('hidden', count === 0) !== wasHidden) syncCommandCard();
   };
   idleWorkersBtn.addEventListener('click', () => {
     const idle = idleWorkers();
@@ -517,10 +494,30 @@ async function bootstrap() {
     soundManager.playUI('selectUnit');
   });
 
-  const setCommandTab = (tab: 'build' | 'train') => {
-    cmdTabs.forEach((t) => t.classList.toggle('active', t.dataset.cmdTab === tab));
-    cmdPanelBuild.classList.toggle('hidden', tab !== 'build');
-    cmdPanelTrain.classList.toggle('hidden', tab !== 'train');
+  /** The card offers what the selection can do: workers build, and buildings train their own kind of unit. */
+  const syncCommandCard = () => {
+    const selected = activeRuntime?.units.getSelectedUnits() ?? [];
+    const workers = selected.filter((u) => u.unitType === 'worker').length;
+    const canBuild = !selectedBuilding && workers > 0;
+    if (!canBuild && activeRuntime?.construction.isPlacing()) {
+      activeRuntime.construction.cancelPlacement();
+      placementBannerEl.classList.add('hidden');
+    }
+    if (selectedBuilding) {
+      cmdTitleEl.textContent = selectedBuilding.name;
+    } else if (canBuild) {
+      cmdTitleEl.textContent = workers === 1 ? 'Arbetare' : `${workers} arbetare`;
+    } else {
+      cmdTitleEl.textContent = selected.length > 0 ? `${selected.length} ${selected.length === 1 ? 'soldat' : 'soldater'}` : '';
+    }
+    cmdPanelBuild.classList.toggle('hidden', !canBuild);
+    cmdPanelTrain.classList.toggle('hidden', !selectedBuilding?.trains);
+    attackMoveBtn.classList.toggle('hidden', selected.length === workers);
+    armyCountBtn.classList.toggle('hidden', armyCount === 0);
+    commandCardEl.classList.toggle(
+      'empty',
+      !cmdTitleEl.textContent && armyCount === 0 && idleWorkersBtn.classList.contains('hidden')
+    );
   };
 
   const addResource = (kind: ResourceKind, amount: number, worldPos: THREE.Vector3) => {
@@ -604,7 +601,7 @@ async function bootstrap() {
   await assetBank.loadAll([...new Set(allAssets)], (loaded, total) => {
     const pct = Math.round((loaded / total) * 100);
     loadingFill.style.width = `${pct}%`;
-    loadingStatus.textContent = `Laddar KayKit-modeller (${loaded}/${total})…`;
+    loadingStatus.textContent = `Laddar (${loaded}/${total})…`;
   });
 
   // Mount crisp KayKit blue banner flag for per-building Rally Points
@@ -620,6 +617,7 @@ async function bootstrap() {
   let activeTerrainStyle: 'custom' | 'kaykit' = 'custom';
   let fowEnabled = true;
   let aiEnabled = true;
+  let difficulty: Difficulty = 'normal';
   let activeUnitScale = 1.5;
 
   const unitButtons = document.querySelectorAll<HTMLButtonElement>('#unit-buttons .cam-btn');
@@ -627,6 +625,7 @@ async function bootstrap() {
     workerLabelEl.textContent = `Enheter (${selCount}/${totalCount} valda)`;
     if (selCount === 0 && attackMoveMode) setAttackMoveMode(false);
     attackMoveBtn.disabled = selCount === 0;
+    syncCommandCard();
   };
 
   const applyTerrainStyle = (style: 'custom' | 'kaykit') => {
@@ -880,7 +879,7 @@ async function bootstrap() {
       },
     });
     for (const [team, base] of teamBases) {
-      if (team !== PLAYER_TEAM) ais.set(team, createAiPlayer(team, map, nav, units, enemyBuildings, base, worldProps.foodCapacity));
+      if (team !== PLAYER_TEAM) ais.set(team, createAiPlayer(team, map, nav, units, enemyBuildings, base, worldProps.foodCapacity, difficulty));
     }
     root.add(units.group);
     units.setUnitScaleMultiplier(activeUnitScale);
@@ -927,7 +926,6 @@ async function bootstrap() {
     applyTerrainStyle(activeTerrainStyle);
     minimap.setMap(map, nav.getTreeCountForCell);
     rebuildCameraButtons(map);
-    mapSubtitleEl.textContent = map.subtitle;
     minimapLabelEl.textContent = `${map.name} · ${map.sizeLabel}`;
   };
 
@@ -988,18 +986,16 @@ async function bootstrap() {
   for (const entry of MAPS) {
     const btn = document.createElement('button');
     btn.className = `cam-btn${entry === startMap ? ' active' : ''}`;
+    btn.dataset.map = entry.id;
     btn.textContent = entry.label;
     btn.addEventListener('click', () => {
-      if (activeRuntime?.entry === entry) return;
-      mapButtonsWrap.querySelectorAll('.cam-btn').forEach((b) => b.classList.toggle('active', b === btn));
-      void loadMap(entry);
+      if (activeRuntime?.entry.id === entry.id) return;
+      matchEntry = entry;
+      matchOpponents = Infinity;
+      void enterMatch();
     });
     mapButtonsWrap.appendChild(btn);
   }
-  document.getElementById('btn-map-editor')!.addEventListener('click', () => {
-    location.href = `/editor.html?map=${encodeURIComponent(activeRuntime?.entry.id ?? DEFAULT_MAP_ID)}`;
-  });
-
   const todButtons = document.querySelectorAll<HTMLButtonElement>('#tod-buttons .tod-btn');
   dayCycleToggle.addEventListener('change', () => {
     atmosphere.setCycleEnabled(dayCycleToggle.checked);
@@ -1067,6 +1063,15 @@ async function bootstrap() {
   musicVolume.value = String(Math.round(musicPlayer.getVolume() * 100));
   musicVolume.addEventListener('input', () => musicPlayer.setVolume(Number(musicVolume.value) / 100));
 
+  const soundVolume = document.getElementById('sound-volume') as HTMLInputElement;
+  soundVolume.addEventListener('input', () => soundManager.setMasterVolume(Number(soundVolume.value) / 100));
+
+  const devToggle = document.getElementById('toggle-dev') as HTMLInputElement;
+  devToggle.addEventListener('change', () => document.body.classList.toggle('dev', devToggle.checked));
+
+  // The music player keeps its own settings
+  rememberInputs(['toggle-audio', 'sound-volume', 'toggle-ssao', 'toggle-bloom', 'toggle-clouds', 'toggle-dev']);
+
   const aiToggle = document.getElementById('toggle-ai') as HTMLInputElement;
   aiToggle.addEventListener('change', () => {
     aiEnabled = aiToggle.checked;
@@ -1131,16 +1136,6 @@ async function bootstrap() {
   });
 
   // Command Card (Build & Train) controls
-  cmdTabs.forEach((tabBtn) => {
-    tabBtn.addEventListener('click', () => {
-      const t = tabBtn.dataset.cmdTab as 'build' | 'train';
-      activeRuntime?.construction.cancelPlacement();
-      setCommandTab(t);
-      soundManager.playUI('uiClick');
-      refreshEconomyUI();
-    });
-  });
-
   attackMoveBtn.addEventListener('click', () => {
     setAttackMoveMode(!attackMoveMode);
     soundManager.playUI('uiClick');
@@ -1179,9 +1174,78 @@ async function bootstrap() {
     victoryOverlayEl.classList.add('hidden');
   });
   document.getElementById('btn-victory-restart')?.addEventListener('click', () => {
-    victoryOverlayEl.classList.add('hidden');
-    if (activeRuntime) void loadMap(activeRuntime.entry);
+    void restartMatch();
   });
+  document.getElementById('btn-victory-quit')?.addEventListener('click', () => quitToMenu());
+
+  // ---- Start menu, pause and going between them
+  let inMatch = false;
+  let isLoadingMatch = false;
+  let matchEntry = startMap; // With the opponents still to be picked, so that a restart can pick others
+  let matchOpponents = Infinity;
+
+  /** Behind the start menu the whole map is seen from afar, without fog. */
+  const showBackdrop = () => {
+    inMatch = false;
+    document.body.classList.add('in-start-menu');
+    sharedUniforms.uFogOfWarEnabled.value = 0;
+    activeRuntime?.fogOfWar.setEnabled(false);
+    rtsCamera.setKeysEnabled(false);
+    rtsCamera.focusPoint(0, 3, 0, (activeRuntime?.map.mapSize ?? 200) * 0.42, 0.5, 0.62);
+  };
+
+  const enterMatch = async () => {
+    if (isLoadingMatch) return;
+    isLoadingMatch = true;
+    loadingStatus.textContent = `Bygger ${matchEntry.label}…`;
+    loadingOverlay.classList.remove('hidden');
+    // Building the world blocks the page, so let it draw the loading screen first
+    await new Promise((resolve) => requestAnimationFrame(() => window.setTimeout(resolve, 30)));
+    try {
+      await loadMap(withOpponents(matchEntry, matchOpponents));
+      inMatch = true;
+      mapButtonsWrap.querySelectorAll<HTMLElement>('.cam-btn').forEach((b) => b.classList.toggle('active', b.dataset.map === matchEntry.id));
+      document.body.classList.remove('in-start-menu');
+      rtsCamera.setKeysEnabled(true);
+      menu.close();
+    } finally {
+      isLoadingMatch = false;
+      loadingOverlay.classList.add('hidden');
+    }
+  };
+  const restartMatch = () => enterMatch();
+
+  const quitToMenu = () => {
+    activeRuntime?.construction.cancelPlacement();
+    setAttackMoveMode(false);
+    selectBuilding(null);
+    activeRuntime?.units.clearSelection();
+    victoryOverlayEl.classList.add('hidden');
+    showBackdrop();
+    menu.openStart();
+  };
+
+  const pauseMatch = () => {
+    if (!inMatch || isLoadingMatch || menu.isOpen()) return;
+    rtsCamera.setKeysEnabled(false);
+    menu.openPause();
+  };
+
+  const menu = createGameMenu({
+    maps: MAPS,
+    selectedMapId: REQUESTED_MAP_ID,
+    onStart: (setup) => {
+      ({ entry: matchEntry, opponents: matchOpponents, difficulty } = setup);
+      void enterMatch();
+    },
+    onResume: () => rtsCamera.setKeysEnabled(true),
+    onRestart: () => void restartMatch(),
+    onQuit: quitToMenu,
+    onOpenEditor: (id) => {
+      location.href = `/editor.html?map=${encodeURIComponent(id)}`;
+    },
+  });
+  document.getElementById('btn-menu')!.addEventListener('click', pauseMatch);
 
   // Controls:
   // - Left-drag: Pan camera
@@ -1330,7 +1394,7 @@ async function bootstrap() {
               activeRuntime.nav.addObstacle(site.x, site.z, 1.95);
               resources.wood -= bp.woodCost;
               resources.stone -= bp.stoneCost;
-              activeRuntime.units.assignWorkerToBuild(site);
+              activeRuntime.units.assignSelectedToBuild(site);
               const costLabel =
                 bp.stoneCost > 0 ? `-${bp.woodCost}🪵 -${bp.stoneCost}🪨` : `-${bp.woodCost}🪵`;
               soundManager.playAt('buildPlace', site.x, site.z);
@@ -1467,6 +1531,10 @@ async function bootstrap() {
         setAttackMoveMode(false);
         return;
       }
+      if (!activeRuntime.construction.isPlacing() && !selectedBuilding) {
+        pauseMatch();
+        return;
+      }
       activeRuntime.construction.cancelPlacement();
       selectBuilding(null);
       refreshEconomyUI();
@@ -1516,6 +1584,13 @@ async function bootstrap() {
   });
 
   loadingFill.style.width = '100%';
+  if (draftEntry) {
+    // Straight from the map editor, to try the map out
+    inMatch = true;
+  } else {
+    showBackdrop();
+    menu.openStart();
+  }
   requestAnimationFrame(() => {
     loadingOverlay.classList.add('hidden');
   });
@@ -1523,21 +1598,25 @@ async function bootstrap() {
   // 7. Main Animation Loop
   let lastTime = performance.now();
   let elapsed = 0;
+  let matchElapsed = 0; // Stands still while the match is paused
   const perfBar = createPerfBar(document.getElementById('perf-bar') as HTMLDivElement, renderer, backendLabel);
 
   const tick = (now: number) => {
     requestAnimationFrame(tick);
     perfBar.beginFrame(now);
-    const dt = Math.max(0, Math.min(0.05, (now - lastTime) / 1000));
+    const frameDt = Math.max(0, Math.min(0.05, (now - lastTime) / 1000));
     lastTime = now;
-    elapsed += dt;
+    elapsed += frameDt;
+    const dt = inMatch && !menu.isOpen() ? frameDt : 0;
+    matchElapsed += dt;
 
     sharedUniforms.uTime.value = elapsed;
     sharedUniforms.uCloudStrength.value = cloudsEnabled
       ? 1.0 - atmosphere.current.nightFactor * 0.65
       : 0.0;
 
-    rtsCamera.update(dt);
+    if (!inMatch) rtsCamera.drift(frameDt * 0.025);
+    rtsCamera.update(frameDt);
     const camTarget = rtsCamera.getTarget();
     soundManager.setListenerPosition(camTarget.x, camTarget.z, rtsCamera.getDistance());
     atmosphere.update(dt, elapsed, camera.position, camTarget, rtsCamera.getDistance());
@@ -1574,7 +1653,7 @@ async function bootstrap() {
         fogDensity: cur.fogDensity,
         nightFactor: cur.nightFactor,
       });
-      activeRuntime.water.update(dt, elapsed);
+      activeRuntime.water.update(frameDt, elapsed);
       activeRuntime.treeManager.update(dt);
       activeRuntime.economyNodes.update(dt);
       const fowQuery = activeRuntime.fogOfWar.isEnabled()
@@ -1587,13 +1666,13 @@ async function bootstrap() {
       updateTrainingProgress();
       refreshIdleWorkers();
       if (aiEnabled && !activeRuntime.gameOver) for (const { ai } of activeRuntime.sides) ai?.update(dt);
-      activeRuntime.units.update(dt, elapsed, fowQuery, camera);
+      activeRuntime.units.update(dt, matchElapsed, fowQuery, camera);
       const unitPositions = activeRuntime.units.getPositions();
       activeRuntime.fogOfWar.setDynamicVisionPositions(unitPositions);
       activeRuntime.fogOfWar.update(dt);
       activeRuntime.effects.update(
         dt,
-        elapsed,
+        matchElapsed,
         cur.nightFactor,
         fowQuery,
         activeRuntime.enemyBuildings.buildings

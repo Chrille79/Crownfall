@@ -173,7 +173,7 @@ export interface UnitSystem {
   selectOnly: (u: GameUnit | null) => void;
   /** Selects all alive player units in `list` (used by control groups 1..5). */
   selectUnitSet: (list: GameUnit[]) => boolean;
-  assignWorkerToBuild: (site: ConstructionSite) => void;
+  assignSelectedToBuild: (site: ConstructionSite) => void;
   orderAttackMoveAt: (x: number, z: number, fowQuery?: FowQuery) => void;
   commandOrSelectAt: (
     x: number,

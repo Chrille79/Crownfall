@@ -29,6 +29,40 @@ const BIOME_MINIMAP_COLOR: Record<string, string> = {
   water: '#2475cb',
 };
 
+/** Paints the ground seen from above, filling a square of `size` pixels. */
+export function drawMapTerrain(
+  ctx: CanvasRenderingContext2D,
+  size: number,
+  map: WorldMapData,
+  treeCount: ((cell: HexCell) => number) | null
+): void {
+  ctx.fillStyle = '#164d85';
+  ctx.fillRect(0, 0, size, size);
+
+  const hexPxR = Math.max(2.2, (2.6 / map.mapSize) * size * 1.15);
+  for (const cell of map.hexCells) {
+    const px = ((cell.cx + map.halfMap) / map.mapSize) * size;
+    const py = ((cell.cz + map.halfMap) / map.mapSize) * size;
+    let fill = BIOME_MINIMAP_COLOR[cell.biome] ?? '#3b8430';
+    if (cell.biome === 'grass' && treeCount) {
+      const tc = treeCount(cell);
+      if (tc >= FOREST_BLOCK_TREE_COUNT) fill = '#1d4f1f';
+      else if (tc > 0) fill = '#2b6b28';
+    }
+    ctx.fillStyle = fill;
+    ctx.beginPath();
+    for (let i = 0; i < 6; i++) {
+      const a = (Math.PI / 180) * (60 * i + 30);
+      const vx = px + Math.cos(a) * hexPxR;
+      const vy = py + Math.sin(a) * hexPxR;
+      if (i === 0) ctx.moveTo(vx, vy);
+      else ctx.lineTo(vx, vy);
+    }
+    ctx.closePath();
+    ctx.fill();
+  }
+}
+
 export function createMinimap(
   canvas: HTMLCanvasElement,
   onNavigate: (worldX: number, worldZ: number) => void
@@ -85,32 +119,7 @@ export function createMinimap(
     if (canvas.hasPointerCapture(e.pointerId)) canvas.releasePointerCapture(e.pointerId);
   });
 
-  const bakeTerrainBase = (map: WorldMapData) => {
-    baseCtx.fillStyle = '#164d85';
-    baseCtx.fillRect(0, 0, SIZE, SIZE);
-
-    const hexPxR = Math.max(2.2, (2.6 / map.mapSize) * SIZE * 1.15);
-    for (const cell of map.hexCells) {
-      const [px, py] = worldToPx(cell.cx, cell.cz);
-      let fill = BIOME_MINIMAP_COLOR[cell.biome] ?? '#3b8430';
-      if (cell.biome === 'grass' && treeCountFn) {
-        const tc = treeCountFn(cell);
-        if (tc >= FOREST_BLOCK_TREE_COUNT) fill = '#1d4f1f';
-        else if (tc > 0) fill = '#2b6b28';
-      }
-      baseCtx.fillStyle = fill;
-      baseCtx.beginPath();
-      for (let i = 0; i < 6; i++) {
-        const a = (Math.PI / 180) * (60 * i + 30);
-        const vx = px + Math.cos(a) * hexPxR;
-        const vy = py + Math.sin(a) * hexPxR;
-        if (i === 0) baseCtx.moveTo(vx, vy);
-        else baseCtx.lineTo(vx, vy);
-      }
-      baseCtx.closePath();
-      baseCtx.fill();
-    }
-  };
+  const bakeTerrainBase = (map: WorldMapData) => drawMapTerrain(baseCtx, SIZE, map, treeCountFn);
 
   let frameSkip = 0;
 

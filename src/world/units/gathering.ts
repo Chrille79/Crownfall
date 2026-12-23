@@ -14,6 +14,8 @@ import { CHOP_STAND_DIST, DROPOFF_REACH, RESOURCE_PER_TRIP, type UnitWorld } fro
 
 export type UnitGathering = ReturnType<typeof createUnitGathering>;
 
+const TEAMWORK = 0.7; // Building speed grows with the number of builders to this power
+
 /** Everything workers do: wood, stone, gold, deliveries and construction. */
 export function createUnitGathering(
   world: UnitWorld,
@@ -177,24 +179,11 @@ export function createUnitGathering(
     refreshSelectionRings();
   };
 
-  const assignWorkerToBuild = (site: ConstructionSite) => {
-    const workers = units.filter(
-      (u) => u.alive && u.team === PLAYER_TEAM && u.unitType === 'worker' && siteStandPoint(u, site) !== null
-    );
-    const selectedWorkers = workers.filter((u) => u.selected);
-    const pool = selectedWorkers.length > 0 ? selectedWorkers : workers;
-    if (pool.length === 0) return;
-
-    let best = pool[0];
-    let bestD = Infinity;
-    for (const w of pool) {
-      const d = Math.hypot(w.pos.x - site.x, w.pos.z - site.z) + (w.task === 'building' ? 25 : 0);
-      if (d < bestD) {
-        bestD = d;
-        best = w;
-      }
-    }
-    assignUnitToBuildSite(best, site);
+  /** Everybody selected helps out, except those busy on another site while others are free. */
+  const assignSelectedToBuild = (site: ConstructionSite) => {
+    const workers = units.filter((u) => u.alive && u.team === PLAYER_TEAM && u.unitType === 'worker' && u.selected);
+    const free = workers.filter((u) => !u.targetSite);
+    for (const u of free.length > 0 ? free : workers) assignUnitToBuildSite(u, site);
   };
 
   /** Makes `kind` the worker's standing job. */
@@ -265,7 +254,11 @@ export function createUnitGathering(
         }
         u.lastSwingNormTime = normTime;
 
-        const done = baseOf(u.team).construction.advanceConstruction(u.targetSite, dt);
+        const { targetSite } = u;
+        const builders = units.filter((o) => o.alive && o.task === 'building' && o.targetSite === targetSite).length;
+        // Together they are faster, but get in each other's way: two build 1.6 times as fast, five 3 times
+        const share = Math.pow(builders, TEAMWORK) / builders;
+        const done = baseOf(u.team).construction.advanceConstruction(targetSite, dt * share);
         if (done) {
           u.targetSite = null;
           assignNextByRole(u, u.initialRole);
@@ -397,7 +390,7 @@ export function createUnitGathering(
     assignUnitToBuildSite,
     assignNextByRole,
     assignInitialRoles,
-    assignWorkerToBuild,
+    assignSelectedToBuild,
     orderGather,
     repickStandPoint,
     pickUpLog,

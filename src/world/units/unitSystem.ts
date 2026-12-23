@@ -158,7 +158,7 @@ export async function buildUnitSystem(deps: UnitSystemDeps): Promise<UnitSystem>
     selectUnitAt: selection.selectUnitAt,
     selectInScreenRect: selection.selectInScreenRect,
     spawnUnit,
-    assignWorkerToBuild: gathering.assignWorkerToBuild,
+    assignSelectedToBuild: gathering.assignSelectedToBuild,
     orderAttackMoveAt: commands.orderAttackMoveAt,
     commandOrSelectAt: commands.commandOrSelectAt,
     getHpBars(fowQuery) {

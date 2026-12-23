@@ -14,9 +14,9 @@ import {
 import type { HexNavigation, WorldMapData } from './worldMap';
 
 /**
- * Computer opponent for the red team. It pays the same prices, has the same food limit and training
- * times and gathers with the same workers as the player. What it knows without scouting is where the player's buildings are, and when
- * the player has no soldiers left.
+ * Computer opponent. It pays the same prices, has the same food limit and training times and gathers
+ * with the same workers as the player; only on hard does it get more out of what it gathers. What it
+ * knows without scouting is where the player's buildings are, and when the player has no soldiers left.
  */
 export interface AiPlayer {
   addResource: (kind: ResourceKind, amount: number) => void;
@@ -33,21 +33,84 @@ export interface AiStatus {
   waveSize: number;
 }
 
-const THINK_INTERVAL = 0.75;
-const FIRST_ATTACK_TIME = 210;
-const REGROUP_TIME = 45; // Pause between a finished attack and the next one
-const FIRST_WAVE_SIZE = 5;
-const WAVE_GROWTH = 2;
-const MAX_WAVE_SIZE = 16;
+/** How well the computer plays. */
+interface AiSkill {
+  income: number; // What it gets out of everything it brings home; 1 is the same as the player
+  thinkInterval: number; // Seconds between decisions
+  firstAttackTime: number;
+  regroupTime: number; // Pause between a finished attack and the next one
+  attacksWithAll: boolean; // Otherwise only the planned wave leaves, the rest stay at home
+  firstWaveSize: number;
+  waveGrowth: number;
+  maxWaveSize: number;
+  earlyWorkers: number; // Before the barracks stands
+  maxWorkers: number;
+  maxFood: number;
+  maxTowers: number;
+  maxTrainingBuildings: number; // Of each kind
+  builders: number; // On the same site
+  maxPriests: number;
+}
+
+export type Difficulty = 'easy' | 'normal' | 'hard';
+
+const SKILLS: Record<Difficulty, AiSkill> = {
+  easy: {
+    income: 1,
+    maxTrainingBuildings: 2,
+    builders: 1,
+    thinkInterval: 2,
+    firstAttackTime: 420,
+    regroupTime: 100,
+    attacksWithAll: false,
+    firstWaveSize: 4,
+    waveGrowth: 2,
+    maxWaveSize: 12,
+    earlyWorkers: 6,
+    maxWorkers: 8,
+    maxFood: 28,
+    maxTowers: 1,
+    maxPriests: 0,
+  },
+  normal: {
+    income: 1,
+    maxTrainingBuildings: 2,
+    builders: 2,
+    thinkInterval: 0.75,
+    firstAttackTime: 210,
+    regroupTime: 45,
+    attacksWithAll: true,
+    firstWaveSize: 5,
+    waveGrowth: 2,
+    maxWaveSize: 16,
+    earlyWorkers: 8,
+    maxWorkers: 12,
+    maxFood: 48,
+    maxTowers: 2,
+    maxPriests: 2,
+  },
+  hard: {
+    income: 1.5,
+    maxTrainingBuildings: 3,
+    builders: 2,
+    thinkInterval: 0.5,
+    firstAttackTime: 210,
+    regroupTime: 30,
+    attacksWithAll: true,
+    firstWaveSize: 6,
+    waveGrowth: 3,
+    maxWaveSize: 26,
+    earlyWorkers: 8,
+    maxWorkers: 18,
+    maxFood: 72,
+    maxTowers: 3,
+    maxPriests: 4,
+  },
+};
+
 const FINISHING_WAVE_SIZE = 8; // Enough to get past towers when the player has no soldiers left
-const EARLY_WORKERS = 8; // Before the barracks stands
-const MAX_WORKERS = 12;
-const MAX_FOOD = 48;
-const MAX_TOWERS = 2;
-const MAX_PRIESTS = 2;
 const SOLDIERS_PER_PRIEST = 4;
 const EXPAND_GOLD = 260; // Income is outgrowing the training buildings: build one more
-const MAX_TRAINING_BUILDINGS = 2; // Of each kind
 const BASE_THREAT_RANGE = 26;
 
 type Point = { x: number; z: number };
@@ -76,8 +139,10 @@ export function createAiPlayer(
   units: UnitSystem,
   buildings: EnemyBuildingsManager,
   base: TeamBase,
-  startFoodCapacity: number
+  startFoodCapacity: number,
+  difficulty: Difficulty
 ): AiPlayer {
+  const skill = SKILLS[difficulty];
   const { construction } = base;
   const keep: Point = base.keepDropoffPos;
   const resources = { ...STARTING_RESOURCES };
@@ -94,7 +159,7 @@ export function createAiPlayer(
 
   let clock = 0;
   let thinkTimer = 0;
-  let nextAttackAt = FIRST_ATTACK_TIME;
+  let nextAttackAt = skill.firstAttackTime;
   let wavesLaunched = 0;
   let wave = new Set<GameUnit>();
   let launchSize = 0;
@@ -176,23 +241,23 @@ export function createAiPlayer(
     if (base.lumberMill?.destroyed && liveSites('lumbermill').length === 0) return 'lumbermill';
     const hasBarracks = liveSites('barracks').length > 0;
     if (!hasBarracks && workers.length >= 6) return 'barracks';
-    if (foodCapacity < MAX_FOOD && foodUsed() + 3 > foodCapacity) return 'farm';
+    if (foodCapacity < skill.maxFood && foodUsed() + 3 > foodCapacity) return 'farm';
     if (hasBarracks && soldiers.length >= 2 && liveSites('archeryrange').length === 0) return 'archeryrange';
     if (hasBarracks && resources.gold > EXPAND_GOLD) {
       const fewest = (['barracks', 'archeryrange'] as const).reduce((a, b) =>
         liveSites(b).length < liveSites(a).length ? b : a
       );
-      if (liveSites(fewest).length < MAX_TRAINING_BUILDINGS) return fewest;
+      if (liveSites(fewest).length < skill.maxTrainingBuildings) return fewest;
     }
-    if (hasCompleted('archeryrange') && soldiers.length >= SOLDIERS_PER_PRIEST && liveSites('church').length === 0) return 'church';
-    if (hasBarracks && soldiers.length >= 4 && liveSites('tower').length < MAX_TOWERS) return 'tower';
+    if (skill.maxPriests > 0 && hasCompleted('archeryrange') && soldiers.length >= SOLDIERS_PER_PRIEST && liveSites('church').length === 0) return 'church';
+    if (hasBarracks && soldiers.length >= 4 && liveSites('tower').length < skill.maxTowers) return 'tower';
     return null;
   };
 
   const manageBuildings = (workers: GameUnit[], wanted: BuildingKind | null) => {
     const unfinished = liveSites().filter((s) => !s.completed);
     for (const site of unfinished) {
-      if (!workers.some((u) => u.targetSite === site)) sendBuilder(workers, site);
+      if (workers.filter((u) => u.targetSite === site).length < skill.builders) sendBuilder(workers, site);
     }
     if (!wanted || unfinished.length > 0 || workers.length === 0 || !canAffordBuilding(wanted)) return;
     const spot = findBuildSpot(wanted);
@@ -238,7 +303,7 @@ export function createAiPlayer(
     const idle = training.getQueues().filter((q) => q.count === 0);
     const hasBarracks = hasCompleted('barracks');
     // A bigger workforce first, then workers and soldiers side by side
-    const workerGoal = !hasBarracks ? EARLY_WORKERS : Math.min(MAX_WORKERS, EARLY_WORKERS + Math.floor(army.length / 2));
+    const workerGoal = !hasBarracks ? skill.earlyWorkers : Math.min(skill.maxWorkers, skill.earlyWorkers + Math.floor(army.length / 2));
     const keepQueue = idle.find((q) => q.unitType === 'worker');
     if (keepQueue && workers.length < workerGoal) training.enqueue(keepQueue.building);
 
@@ -248,7 +313,7 @@ export function createAiPlayer(
       army.filter((u) => u.unitType === type).length +
       training.getQueues().reduce((n, q) => n + (q.unitType === type ? q.count : 0), 0);
     const priestQueue = idle.find((q) => q.unitType === 'priest');
-    const priestGoal = Math.min(MAX_PRIESTS, Math.floor((count('knight') + count('archer')) / SOLDIERS_PER_PRIEST));
+    const priestGoal = Math.min(skill.maxPriests, Math.floor((count('knight') + count('archer')) / SOLDIERS_PER_PRIEST));
     if (priestQueue && count('priest') < priestGoal) training.enqueue(priestQueue.building);
     const soldiers = idle
       .filter((q) => q.unitType === 'knight' || q.unitType === 'archer')
@@ -304,7 +369,7 @@ export function createAiPlayer(
 
   const endAttack = () => {
     wave = new Set();
-    nextAttackAt = clock + REGROUP_TIME;
+    nextAttackAt = clock + skill.regroupTime;
   };
 
   const manageAttack = (foes: GameUnit[]) => {
@@ -366,19 +431,20 @@ export function createAiPlayer(
 
     // Don't drag out a won game by gathering a full wave against somebody who can't fight back
     const undefended = wavesLaunched > 0 && !foes.some(isSoldier);
-    const maxSize = undefended ? FINISHING_WAVE_SIZE : MAX_WAVE_SIZE;
-    const wantedSize = Math.min(maxSize, FIRST_WAVE_SIZE + wavesLaunched * WAVE_GROWTH);
+    const maxSize = undefended ? Math.min(FINISHING_WAVE_SIZE, skill.maxWaveSize) : skill.maxWaveSize;
+    const wantedSize = Math.min(maxSize, skill.firstWaveSize + wavesLaunched * skill.waveGrowth);
     // A stalled economy must not mean eternal peace: attack with less if it takes too long
     const patience = Math.max(0, clock - nextAttackAt - 60) / 30;
     const ready = clock >= nextAttackAt && soldiers.length >= Math.max(3, wantedSize - patience);
     if (wave.size === 0 && ready) {
       const target = attackTarget(rally);
       if (!target) return;
-      wave = new Set(reserve);
-      launchSize = soldiers.length;
+      const attackers = skill.attacksWithAll ? soldiers : soldiers.slice(0, wantedSize);
+      wave = new Set([...attackers, ...priests]);
+      launchSize = attackers.length;
       wavesLaunched++;
-      sendTo(soldiers, target, target.radius + 4);
-      escort(priests, soldiers, target);
+      sendTo(attackers, target, target.radius + 4);
+      escort(priests, attackers, target);
       return;
     }
 
@@ -391,7 +457,7 @@ export function createAiPlayer(
 
   return {
     addResource(kind, amount) {
-      resources[kind] += amount;
+      resources[kind] += Math.round(amount * skill.income);
     },
     addFoodCapacity(amount) {
       foodCapacity += amount;
@@ -401,7 +467,7 @@ export function createAiPlayer(
       training.update(dt);
       thinkTimer -= dt;
       if (thinkTimer > 0) return;
-      thinkTimer = THINK_INTERVAL;
+      thinkTimer = skill.thinkInterval;
 
       const own = units.getTeamUnits(team);
       const workers = own.filter((u) => u.unitType === 'worker');
