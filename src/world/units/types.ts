@@ -189,6 +189,8 @@ export interface UnitSystem {
   /** Living units of everybody `team` is at war with. */
   getFoes: (team: UnitTeam) => GameUnit[];
   orderMove: (u: GameUnit, x: number, z: number) => void;
+  /** Walks there, but fights whatever comes near on the way. */
+  orderAttackMove: (u: GameUnit, x: number, z: number) => void;
   orderAttackUnit: (u: GameUnit, foe: GameUnit) => void;
   orderBuild: (u: GameUnit, site: ConstructionSite) => boolean;
   /** Makes `kind` the worker's standing job. Returns false if there is none left to gather. */

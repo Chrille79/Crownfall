@@ -15,7 +15,7 @@ import { type GraphicsSettings, createGraphicsQuality } from './ui/graphicsQuali
 import { createMinimap } from './ui/minimap';
 import { createPerfBar } from './ui/perfBar';
 import { rememberInputs } from './ui/rememberInputs';
-import { type AiPlayer, type Difficulty, createAiPlayer } from './world/aiPlayer';
+import { type AiPlayer, type AttackPlans, type Difficulty, createAiPlayer } from './world/aiPlayer';
 import { createAssetBank } from './world/assets';
 import { TimeOfDayPreset, buildAtmosphere } from './world/atmosphere';
 import {
@@ -743,6 +743,7 @@ async function bootstrap() {
 
     const teamBases = new Map<UnitTeam, TeamBase>();
     const ais = new Map<UnitTeam, AiPlayer>();
+    const attackPlans: AttackPlans = new Map();
     const isSeen = (x: number, z: number) => !fogOfWar.isEnabled() || fogOfWar.getVisibilityAt(x, z).visible > 0.35;
 
     const construction = createConstructionSystem(
@@ -880,7 +881,7 @@ async function bootstrap() {
       },
     });
     for (const [team, base] of teamBases) {
-      if (team !== PLAYER_TEAM) ais.set(team, createAiPlayer(team, map, nav, units, enemyBuildings, base, worldProps.foodCapacity, difficulty));
+      if (team !== PLAYER_TEAM) ais.set(team, createAiPlayer(team, map, nav, units, enemyBuildings, base, worldProps.foodCapacity, difficulty, attackPlans));
     }
     root.add(units.group);
     units.setUnitScaleMultiplier(activeUnitScale);

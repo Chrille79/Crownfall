@@ -16,7 +16,7 @@ import type { HexNavigation, WorldMapData } from './worldMap';
 /**
  * Computer opponent. It pays the same prices, has the same food limit and training times and gathers
  * with the same workers as the player; only on hard does it get more out of what it gathers. What it
- * knows without scouting is where the player's buildings are, and when the player has no soldiers left.
+ * knows without scouting is where all buildings are, and roughly how well defended every rival is.
  */
 export interface AiPlayer {
   addResource: (kind: ResourceKind, amount: number) => void;
@@ -25,12 +25,16 @@ export interface AiPlayer {
   getStatus: () => AiStatus;
 }
 
+/** Who every computer player is attacking, so that they don't all pick the same rival. */
+export type AttackPlans = Map<UnitTeam, UnitTeam>;
+
 export interface AiStatus {
   phase: 'gather' | 'attack';
   resources: Record<ResourceKind, number>;
   foodCapacity: number;
   wavesLaunched: number;
   waveSize: number;
+  target: UnitTeam | null;
 }
 
 /** How well the computer plays. */
@@ -50,6 +54,10 @@ interface AiSkill {
   maxTrainingBuildings: number; // Of each kind
   builders: number; // On the same site
   maxPriests: number;
+  misjudgement: number; // How wrong it can be about a rival's defence; 0.5 is up to 50 % off
+  focus: number; // Above 1 it mostly takes the best target, below 1 it is more of a lottery
+  gangingUp: number; // Appeal of a rival that somebody else is already attacking; 1 makes no difference
+  defendsHome: boolean; // Calls an attack off when the base is in danger
 }
 
 export type Difficulty = 'easy' | 'normal' | 'hard';
@@ -71,6 +79,10 @@ const SKILLS: Record<Difficulty, AiSkill> = {
     maxFood: 28,
     maxTowers: 1,
     maxPriests: 0,
+    misjudgement: 0.8,
+    focus: 0.6,
+    gangingUp: 0.1,
+    defendsHome: false,
   },
   normal: {
     income: 1,
@@ -88,6 +100,10 @@ const SKILLS: Record<Difficulty, AiSkill> = {
     maxFood: 48,
     maxTowers: 2,
     maxPriests: 2,
+    misjudgement: 0.4,
+    focus: 1,
+    gangingUp: 0.2,
+    defendsHome: true,
   },
   hard: {
     income: 1.5,
@@ -105,6 +121,10 @@ const SKILLS: Record<Difficulty, AiSkill> = {
     maxFood: 72,
     maxTowers: 3,
     maxPriests: 4,
+    misjudgement: 0.1,
+    focus: 1.5,
+    gangingUp: 0.45,
+    defendsHome: true,
   },
 };
 
@@ -112,6 +132,10 @@ const FINISHING_WAVE_SIZE = 8; // Enough to get past towers when the player has 
 const SOLDIERS_PER_PRIEST = 4;
 const EXPAND_GOLD = 260; // Income is outgrowing the training buildings: build one more
 const BASE_THREAT_RANGE = 26;
+const RAID_SIZE = 3; // Fewer than this are left to the towers and the next recruits
+const TOWER_WORTH = 2; // Soldiers
+const GRUDGE = 1.7; // Extra appeal of whoever attacked this team last
+const SAME_AGAIN = 0.6; // Appeal of the rival that was attacked the last time
 
 type Point = { x: number; z: number };
 
@@ -140,7 +164,8 @@ export function createAiPlayer(
   buildings: EnemyBuildingsManager,
   base: TeamBase,
   startFoodCapacity: number,
-  difficulty: Difficulty
+  difficulty: Difficulty,
+  plans: AttackPlans
 ): AiPlayer {
   const skill = SKILLS[difficulty];
   const { construction } = base;
@@ -163,6 +188,9 @@ export function createAiPlayer(
   let wavesLaunched = 0;
   let wave = new Set<GameUnit>();
   let launchSize = 0;
+  let rival: UnitTeam | null = null; // Who the current or next attack is for
+  let lastRival: UnitTeam | null = null;
+  let grudge: UnitTeam | null = null;
 
   const foeBuildings = () => buildings.buildings.filter((b) => b.team !== team && !b.destroyed);
 
@@ -335,14 +363,16 @@ export function createAiPlayer(
     z: list.reduce((s, u) => s + u.pos.z, 0) / list.length,
   });
 
-  /** Attack-move in a loose ring, so that the group doesn't fight over one spot. */
-  const sendTo = (group: GameUnit[], goal: Point, spread: number) => {
+  /** Send them to a loose ring, so that the group doesn't fight over one spot. Fleeing units don't stop to fight. */
+  const sendTo = (group: GameUnit[], goal: Point, spread: number, flee = false) => {
     group.forEach((u, i) => {
       const ang = (i / group.length) * Math.PI * 2;
       const x = goal.x + Math.cos(ang) * spread;
       const z = goal.z + Math.sin(ang) * spread;
       const spot = nav.resolveReachable(u.pos.x, u.pos.z, x, z);
-      if (spot) units.orderMove(u, spot.x, spot.z);
+      if (!spot) return;
+      if (flee || !isSoldier(u)) units.orderMove(u, spot.x, spot.z);
+      else units.orderAttackMove(u, spot.x, spot.z);
     });
   };
 
@@ -354,7 +384,8 @@ export function createAiPlayer(
     sendTo(priests.filter((u) => units.isStandingIdle(u) && dist(u.pos, center) > 9), behind, 1.5);
   };
 
-  const findThreat = (foes: GameUnit[], own: GameUnit[]): GameUnit | null => {
+  /** Foes at the base or by the workers. */
+  const findThreats = (foes: GameUnit[], own: GameUnit[]): GameUnit[] => {
     const ownBuildings = buildings.buildings.filter((b) => b.team === team && !b.destroyed);
     const threats = foes.filter(
       (f) =>
@@ -362,13 +393,56 @@ export function createAiPlayer(
         own.some((u) => u.unitType === 'worker' && dist(u.pos, f.pos) < 12)
     );
     const soldiers = threats.filter(isSoldier);
-    return nearest(keep, soldiers.length > 0 ? soldiers : threats, (f) => f.pos);
+    return soldiers.length > 0 ? soldiers : threats;
   };
 
-  const attackTarget = (from: Point): EnemyBuilding | null => nearest(from, foeBuildings(), (b) => b);
+  /** Rivals that are still in the game. */
+  const getRivals = (): UnitTeam[] => {
+    const standing = foeBuildings();
+    const keeps = standing.filter((b) => b.isKeep);
+    return [...new Set((keeps.length > 0 ? keeps : standing).map((b) => b.team))];
+  };
+
+  const attackTarget = (from: Point): EnemyBuilding | null =>
+    nearest(from, foeBuildings().filter((b) => b.team === rival), (b) => b);
+
+  /**
+   * Close and weak rivals are the most tempting, but it stays a draw of lots: nobody should be able to
+   * count on being left alone, or on being the target every time.
+   */
+  const chooseRival = (soldiers: GameUnit[]): UnitTeam | null => {
+    const rivals = getRivals();
+    if (rivals.length <= 1) return rivals[0] ?? null;
+    const standing = foeBuildings();
+    const own = strength(soldiers) || 1;
+    const perSoldier = own / Math.max(1, soldiers.length);
+    const distances = rivals.map((team) => dist(keep, nearest(keep, standing.filter((b) => b.team === team), (b) => b)!));
+    const closest = Math.max(1, Math.min(...distances));
+
+    const appeal = rivals.map((team, i) => {
+      const towers = standing.filter((b) => b.team === team && b.isTower).length;
+      const guess = 1 + (Math.random() * 2 - 1) * skill.misjudgement;
+      const defence = (strength(units.getTeamUnits(team).filter(isSoldier)) + towers * TOWER_WORTH * perSoldier) * guess;
+      let score = (closest / distances[i]) ** 2 / (0.7 + defence / own) ** 1.5;
+      if (team === grudge) score *= GRUDGE;
+      if (team === lastRival) score *= SAME_AGAIN;
+      for (const [, target] of plans) if (target === team) score *= skill.gangingUp;
+      return score ** skill.focus;
+    });
+    let draw = Math.random() * appeal.reduce((a, b) => a + b, 0);
+    return rivals.find((_, i) => (draw -= appeal[i]) <= 0) ?? rivals[0];
+  };
+
+  const setRival = (next: UnitTeam | null) => {
+    rival = next;
+    if (next) plans.set(team, next);
+    else plans.delete(team);
+  };
 
   const endAttack = () => {
     wave = new Set();
+    if (rival) lastRival = rival;
+    setRival(null);
     nextAttackAt = clock + skill.regroupTime;
   };
 
@@ -377,18 +451,28 @@ export function createAiPlayer(
     wave = new Set(group);
     const soldiers = group.filter(isSoldier);
     if (soldiers.length === 0) {
-      sendTo(group, rally, 4);
+      sendTo(group, rally, 4, true);
       return endAttack();
     }
 
     const center = centerOf(soldiers);
+    if (!rival || !getRivals().includes(rival)) {
+      // Beaten, by this team or somebody else. On to the next one if there is enough left to do it with
+      if (soldiers.length < Math.max(3, launchSize * 0.6)) {
+        sendTo(group, rally, 4);
+        return endAttack();
+      }
+      lastRival = rival;
+      setRival(null);
+      setRival(chooseRival(soldiers));
+    }
     const target = attackTarget(center);
     if (!target) return endAttack();
 
     // Outmatched: save what is left for the next wave
     const defenders = foes.filter((f) => isSoldier(f) && dist(f.pos, center) < 30);
     if (soldiers.length <= launchSize * 0.6 && strength(group) < strength(defenders) * 0.5) {
-      sendTo(group, rally, 4);
+      sendTo(group, rally, 4, true);
       return endAttack();
     }
 
@@ -412,6 +496,21 @@ export function createAiPlayer(
 
   const manageArmy = (army: GameUnit[], own: GameUnit[]) => {
     const foes = units.getFoes(team);
+    const threats = findThreats(foes, own);
+    const threat = nearest(keep, threats, (f) => f.pos);
+    if (threat && isSoldier(threat)) grudge = threat.team;
+
+    // An attack is not worth losing the base for, unless it has already arrived
+    if (threat && wave.size > 0 && skill.defendsHome) {
+      const away = [...wave].filter((u) => u.alive && isSoldier(u));
+      const atHome = own.filter((u) => isSoldier(u) && !wave.has(u) && dist(u.pos, keep) < 45);
+      const arrived = away.length > 0 && foeBuildings().some((b) => dist(b, centerOf(away)) < BASE_THREAT_RANGE);
+      const raiders = threats.filter(isSoldier);
+      if (!arrived && raiders.length >= RAID_SIZE && strength(raiders) > strength(atHome)) {
+        sendTo([...wave].filter((u) => u.alive), threat.pos, 3);
+        endAttack();
+      }
+    }
     if (wave.size > 0) manageAttack(foes);
 
     const reserve = army.filter((u) => !wave.has(u));
@@ -419,7 +518,6 @@ export function createAiPlayer(
     const soldiers = reserve.filter(isSoldier);
     const priests = reserve.filter((u) => u.unitType === 'priest');
 
-    const threat = findThreat(foes, own);
     if (threat) {
       if (soldiers.length > 0) escort(priests, soldiers, threat.pos);
       for (const u of soldiers) {
@@ -429,14 +527,18 @@ export function createAiPlayer(
       return;
     }
 
+    if (wave.size > 0) return sendReserveHome(reserve);
+    const due = clock >= nextAttackAt;
+    if (due && soldiers.length > 0 && (!rival || !getRivals().includes(rival))) setRival(chooseRival(soldiers));
+
     // Don't drag out a won game by gathering a full wave against somebody who can't fight back
-    const undefended = wavesLaunched > 0 && !foes.some(isSoldier);
+    const undefended = wavesLaunched > 0 && !foes.some((f) => f.team === rival && isSoldier(f));
     const maxSize = undefended ? Math.min(FINISHING_WAVE_SIZE, skill.maxWaveSize) : skill.maxWaveSize;
     const wantedSize = Math.min(maxSize, skill.firstWaveSize + wavesLaunched * skill.waveGrowth);
     // A stalled economy must not mean eternal peace: attack with less if it takes too long
     const patience = Math.max(0, clock - nextAttackAt - 60) / 30;
-    const ready = clock >= nextAttackAt && soldiers.length >= Math.max(3, wantedSize - patience);
-    if (wave.size === 0 && ready) {
+    const ready = due && soldiers.length >= Math.max(3, wantedSize - patience);
+    if (ready) {
       const target = attackTarget(rally);
       if (!target) return;
       const attackers = skill.attacksWithAll ? soldiers : soldiers.slice(0, wantedSize);
@@ -447,13 +549,15 @@ export function createAiPlayer(
       escort(priests, attackers, target);
       return;
     }
+    sendReserveHome(reserve);
+  };
 
+  const sendReserveHome = (reserve: GameUnit[]) =>
     sendTo(
       reserve.filter((u) => units.isStandingIdle(u) && dist(u.pos, rally) > 12),
       rally,
       4
     );
-  };
 
   return {
     addResource(kind, amount) {
@@ -485,6 +589,7 @@ export function createAiPlayer(
         foodCapacity,
         wavesLaunched,
         waveSize: wave.size,
+        target: rival,
       };
     },
   };

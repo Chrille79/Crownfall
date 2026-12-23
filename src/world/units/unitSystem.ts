@@ -211,6 +211,7 @@ export async function buildUnitSystem(deps: UnitSystemDeps): Promise<UnitSystem>
       return units.filter((u) => u.alive && u.team !== team);
     },
     orderMove: movement.orderMove,
+    orderAttackMove: movement.orderAttackMove,
     orderAttackUnit: combat.assignUnitAttackUnit,
     orderBuild: gathering.assignUnitToBuildSite,
     orderGather: gathering.orderGather,
