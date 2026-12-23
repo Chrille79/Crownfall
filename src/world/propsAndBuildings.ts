@@ -31,7 +31,7 @@ import {
 } from './mapData';
 import type { SharedWorldUniforms } from './terrain';
 import { EconomyNodesManager, createEconomyNodesManager } from './economyNodes';
-import { EnemyBuildingsManager, createEnemyBuildingsManager } from './enemyBuildings';
+import { EnemyBuilding, EnemyBuildingsManager, createEnemyBuildingsManager } from './enemyBuildings';
 import { InteractiveTreeManager, createInteractiveTreeManager } from './treeManager';
 import { StaticCollider, computeBuildingColliderRadius } from './worldMap';
 
@@ -75,7 +75,14 @@ export interface WorldPropsResult {
   enemyBuildings: EnemyBuildingsManager;
   lumberDropoffPos: THREE.Vector3;
   keepDropoffPos: THREE.Vector3;
-  foodCapacity: number;
+  lumberMill?: EnemyBuilding; // Set where the starter lumber mill can be destroyed
+  /** Set on maps where red is a full AI player instead of just an outpost. */
+  redBase?: {
+    lumberDropoffPos: THREE.Vector3;
+    keepDropoffPos: THREE.Vector3;
+    lumberMill: EnemyBuilding;
+  };
+  foodCapacity: number; // Per team
 }
 
 export const REQUIRED_ASSETS: string[] = [

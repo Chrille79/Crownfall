@@ -1,0 +1,371 @@
+import { BUILDING_BLUEPRINTS, type BuildingKind, type ConstructionSite } from './construction';
+import type { EnemyBuilding, EnemyBuildingsManager } from './enemyBuildings';
+import {
+  STARTING_RESOURCES,
+  UNIT_COSTS,
+  type GameUnit,
+  type LumberjackSystem,
+  type ResourceKind,
+  type TeamBase,
+  type UnitType,
+} from './lumberjack';
+import type { HexNavigation, WorldMapData } from './worldMap';
+
+/**
+ * Computer opponent for the red team. It pays the same prices, has the same food limit and gathers with
+ * the same workers as the player. The only thing it knows without scouting is where the player's buildings are.
+ */
+export interface AiPlayer {
+  addResource: (kind: ResourceKind, amount: number) => void;
+  addFoodCapacity: (amount: number) => void;
+  update: (dt: number) => void;
+  getStatus: () => AiStatus;
+}
+
+export interface AiStatus {
+  phase: 'gather' | 'attack';
+  resources: Record<ResourceKind, number>;
+  foodCapacity: number;
+  wavesLaunched: number;
+  waveSize: number;
+}
+
+const THINK_INTERVAL = 0.75;
+const TRAIN_INTERVAL = 4;
+const FIRST_ATTACK_TIME = 210;
+const REGROUP_TIME = 45; // Pause between a finished attack and the next one
+const FIRST_WAVE_SIZE = 5;
+const WAVE_GROWTH = 2;
+const MAX_WAVE_SIZE = 16;
+const EARLY_WORKERS = 8; // Before the barracks stands
+const MAX_WORKERS = 12;
+const MAX_FOOD = 48;
+const MAX_TOWERS = 2;
+const BASE_THREAT_RANGE = 26;
+
+type Point = { x: number; z: number };
+
+const dist = (a: Point, b: Point) => Math.hypot(a.x - b.x, a.z - b.z);
+
+export function createAiPlayer(
+  map: WorldMapData,
+  nav: HexNavigation,
+  units: LumberjackSystem,
+  buildings: EnemyBuildingsManager,
+  base: TeamBase,
+  startFoodCapacity: number
+): AiPlayer {
+  const { construction } = base;
+  const keep: Point = base.keepDropoffPos;
+  const resources = { ...STARTING_RESOURCES };
+  let foodCapacity = startFoodCapacity;
+
+  let clock = 0;
+  let thinkTimer = 0;
+  let trainTimer = 0;
+  let nextAttackAt = FIRST_ATTACK_TIME;
+  let wavesLaunched = 0;
+  let wave = new Set<GameUnit>();
+  let launchSize = 0;
+
+  const playerBuildings = () => buildings.buildings.filter((b) => b.team === 'blue' && !b.destroyed);
+  const playerKeep = playerBuildings().find((b) => b.isKeep);
+
+  // Soldiers assemble in front of the keep, on the side facing the player
+  const rally: Point = (() => {
+    const target = playerKeep ?? { x: 0, z: 0 };
+    const d = dist(keep, target) || 1;
+    const x = keep.x + ((target.x - keep.x) / d) * 26;
+    const z = keep.z + ((target.z - keep.z) / d) * 26;
+    return nav.resolveReachable(keep.x, keep.z, x, z) ?? keep;
+  })();
+
+  const liveSites = (kind?: BuildingKind) =>
+    construction.getSites().filter((s) => !s.destroyed && (!kind || s.kind === kind));
+
+  const canAffordBuilding = (kind: BuildingKind) =>
+    resources.wood >= BUILDING_BLUEPRINTS[kind].woodCost && resources.stone >= BUILDING_BLUEPRINTS[kind].stoneCost;
+
+  // ---------------------------------------------------------------- Building
+  const findBuildSpot = (kind: BuildingKind) => {
+    // Towers guard the approach, everything else is tucked in around the keep
+    const anchor = kind === 'tower' ? rally : keep;
+    const routes = workRoutes();
+    let best: { q: number; r: number } | null = null;
+    let bestScore = Infinity;
+    for (const cell of map.hexCells) {
+      const p = { x: cell.cx, z: cell.cz };
+      const fromKeep = dist(p, keep);
+      if (fromKeep < 11 || fromKeep > 38) continue;
+      // Keep them away from the front
+      const score = dist(p, anchor) + (kind === 'tower' ? 0 : Math.max(0, 24 - dist(p, rally)) * 0.8);
+      if (score >= bestScore) continue;
+      if (dist(p, rally) < 6 || routes.some((r) => distToSegment(p, r, keep) < 5)) continue;
+      if (!construction.canPlaceAt(cell.q, cell.r)) continue;
+      // Leave room around it so that it never seals off a passage
+      let open = 0;
+      for (let e = 0; e < 6; e++) {
+        const nb = map.getHexNeighbor(cell, e);
+        if (nb && nav.isReachable(keep.x, keep.z, nb.cx, nb.cz)) open++;
+      }
+      if (open < 5) continue;
+      bestScore = score;
+      best = { q: cell.q, r: cell.r };
+    }
+    return best;
+  };
+
+  const distToSegment = (p: Point, a: Point, b: Point) => {
+    const dx = b.x - a.x;
+    const dz = b.z - a.z;
+    const t = Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.z - a.z) * dz) / (dx * dx + dz * dz || 1)));
+    return Math.hypot(p.x - (a.x + dx * t), p.z - (a.z + dz * t));
+  };
+
+  // Paths between the keep and its nearby resources must stay free of buildings
+  const workRoutes = (): Point[] =>
+    units
+      .getTeamUnits('red')
+      .filter((u) => u.targetMine && dist(u.targetMine, keep) < 40)
+      .map((u) => ({ x: u.targetMine!.entranceX, z: u.targetMine!.entranceZ }));
+
+  const sendBuilder = (workers: GameUnit[], site: ConstructionSite) => {
+    const byDistance = workers
+      .filter((u) => !u.targetSite)
+      .sort((a, b) => dist(a.pos, site) + (a.carryingKind ? 15 : 0) - dist(b.pos, site) - (b.carryingKind ? 15 : 0));
+    for (const u of byDistance) {
+      if (units.orderBuild(u, site)) return;
+    }
+  };
+
+  /** The building to save up for right now, or null if nothing is needed. */
+  const nextBuilding = (workers: GameUnit[], army: GameUnit[]): BuildingKind | null => {
+    if (base.lumberMill?.destroyed && liveSites('lumbermill').length === 0) return 'lumbermill';
+    const hasBarracks = liveSites('barracks').length > 0;
+    if (!hasBarracks && workers.length >= 6) return 'barracks';
+    if (foodCapacity < MAX_FOOD && units.getFoodUsed('red') + 3 > foodCapacity) return 'farm';
+    if (hasBarracks && army.length >= 4 && liveSites('tower').length < MAX_TOWERS) return 'tower';
+    return null;
+  };
+
+  const manageBuildings = (workers: GameUnit[], wanted: BuildingKind | null) => {
+    const unfinished = liveSites().filter((s) => !s.completed);
+    for (const site of unfinished) {
+      if (!workers.some((u) => u.targetSite === site)) sendBuilder(workers, site);
+    }
+    if (!wanted || unfinished.length > 0 || workers.length === 0 || !canAffordBuilding(wanted)) return;
+    const spot = findBuildSpot(wanted);
+    const site = spot && construction.placeAt(wanted, spot.q, spot.r);
+    if (!site) return;
+    const bp = BUILDING_BLUEPRINTS[wanted];
+    resources.wood -= bp.woodCost;
+    resources.stone -= bp.stoneCost;
+    nav.addObstacle(site.x, site.z, 1.95);
+    sendBuilder(workers, site);
+  };
+
+  // ---------------------------------------------------------------- Economy
+  const manageWorkers = (workers: GameUnit[], wanted: BuildingKind | null) => {
+    const gatherers = workers.filter((u) => !u.targetSite);
+    const stoneGoal = wanted ? Math.max(40, BUILDING_BLUEPRINTS[wanted].stoneCost) : 40;
+    const stone = resources.stone < stoneGoal && gatherers.length >= 4 ? 1 : 0;
+    const rest = gatherers.length - stone;
+    // Gold pays for units, so it gets the larger share unless one of the stockpiles runs away
+    let goldShare = 0.58;
+    if (resources.wood > resources.gold + 120) goldShare = 0.8;
+    else if (resources.gold > resources.wood + 200) goldShare = 0.35;
+    const gold = Math.round(rest * goldShare);
+    const goal: Record<ResourceKind, number> = { stone, gold, wood: rest - gold };
+    const count: Record<ResourceKind, number> = { stone: 0, gold: 0, wood: 0 };
+    for (const u of gatherers) count[u.initialRole]++;
+
+    // At most one worker changes job per decision, and never one with its arms full
+    const short = (['stone', 'gold', 'wood'] as const).find((k) => count[k] < goal[k]);
+    const spare = short && gatherers.find((u) => !u.carryingKind && count[u.initialRole] > goal[u.initialRole]);
+    if (short && spare) units.orderGather(spare, short);
+
+    // Anyone out of work: same job first, then whatever is left on the map
+    for (const u of gatherers) {
+      if (!units.isStandingIdle(u) || units.orderGather(u, u.initialRole)) continue;
+      const other = (['gold', 'wood', 'stone'] as const).filter((k) => k !== u.initialRole);
+      other.some((k) => units.orderGather(u, k));
+    }
+  };
+
+  const train = (type: UnitType): boolean => {
+    const cost = UNIT_COSTS[type];
+    if (resources.gold < cost.gold || resources.wood < cost.wood) return false;
+    if (units.getFoodUsed('red') + cost.food > foodCapacity) return false;
+    const spawn = type === 'worker' ? base.keepDropoffPos : construction.getBarracksSpawnPoint();
+    if (!spawn) return false;
+    resources.gold -= cost.gold;
+    resources.wood -= cost.wood;
+    units.spawnUnit(type, spawn.x, spawn.z, 'red');
+    trainTimer = TRAIN_INTERVAL;
+    return true;
+  };
+
+  const manageTraining = (workers: GameUnit[], army: GameUnit[], wanted: BuildingKind | null) => {
+    if (trainTimer > 0) return;
+    const hasBarracks = construction.hasCompletedBarracks();
+    // A bigger workforce first, then workers and soldiers side by side
+    const workerGoal = !hasBarracks ? EARLY_WORKERS : Math.min(MAX_WORKERS, EARLY_WORKERS + Math.floor(army.length / 2));
+    if (workers.length < workerGoal && train('worker')) return;
+    if (!hasBarracks) return;
+    const knights = army.filter((u) => u.unitType === 'knight').length;
+    const type: UnitType = knights <= army.length - knights ? 'knight' : 'archer';
+    // Never spend the wood that an essential building is waiting for
+    const reserved = wanted && wanted !== 'tower' ? BUILDING_BLUEPRINTS[wanted].woodCost : 0;
+    if (resources.wood - UNIT_COSTS[type].wood < reserved) return;
+    train(type);
+  };
+
+  // ---------------------------------------------------------------- Army
+  const strength = (list: GameUnit[]) =>
+    list.reduce((sum, u) => sum + Math.sqrt(u.hp * (u.attackDamage / u.attackInterval)), 0);
+
+  const centerOf = (list: GameUnit[]): Point => ({
+    x: list.reduce((s, u) => s + u.pos.x, 0) / list.length,
+    z: list.reduce((s, u) => s + u.pos.z, 0) / list.length,
+  });
+
+  const nearest = <T,>(from: Point, list: T[], pos: (t: T) => Point, maxDist = Infinity): T | null => {
+    let best: T | null = null;
+    let bestDist = maxDist;
+    for (const item of list) {
+      const d = dist(from, pos(item));
+      if (d < bestDist) {
+        bestDist = d;
+        best = item;
+      }
+    }
+    return best;
+  };
+
+  /** Attack-move in a loose ring, so that the group doesn't fight over one spot. */
+  const sendTo = (group: GameUnit[], goal: Point, spread: number) => {
+    group.forEach((u, i) => {
+      const ang = (i / group.length) * Math.PI * 2;
+      const x = goal.x + Math.cos(ang) * spread;
+      const z = goal.z + Math.sin(ang) * spread;
+      const spot = nav.resolveReachable(u.pos.x, u.pos.z, x, z);
+      if (spot) units.orderMove(u, spot.x, spot.z);
+    });
+  };
+
+  const findThreat = (foes: GameUnit[], own: GameUnit[]): GameUnit | null => {
+    const ownBuildings = buildings.buildings.filter((b) => b.team === 'red' && !b.destroyed);
+    const threats = foes.filter(
+      (f) =>
+        ownBuildings.some((b) => dist(b, f.pos) < BASE_THREAT_RANGE) ||
+        own.some((u) => u.unitType === 'worker' && dist(u.pos, f.pos) < 12)
+    );
+    const soldiers = threats.filter((f) => f.unitType !== 'worker');
+    return nearest(keep, soldiers.length > 0 ? soldiers : threats, (f) => f.pos);
+  };
+
+  const attackTarget = (from: Point): EnemyBuilding | null => nearest(from, playerBuildings(), (b) => b);
+
+  const endAttack = () => {
+    wave = new Set();
+    nextAttackAt = clock + REGROUP_TIME;
+  };
+
+  const manageAttack = (foes: GameUnit[]) => {
+    const group = [...wave].filter((u) => u.alive);
+    wave = new Set(group);
+    if (group.length === 0) return endAttack();
+
+    const center = centerOf(group);
+    const target = attackTarget(center);
+    if (!target) return endAttack();
+
+    // Outmatched: save what is left for the next wave
+    const defenders = foes.filter((f) => f.unitType !== 'worker' && dist(f.pos, center) < 30);
+    if (group.length <= launchSize * 0.6 && strength(group) < strength(defenders) * 0.5) {
+      sendTo(group, rally, 4);
+      return endAttack();
+    }
+
+    for (const u of group) {
+      // Soldiers in the face come before walls
+      if (u.task === 'attack_building') {
+        const foe = nearest(u.pos, defenders, (f) => f.pos, 10);
+        if (foe && nav.isReachable(u.pos.x, u.pos.z, foe.pos.x, foe.pos.z)) units.orderAttackUnit(u, foe);
+      }
+    }
+    // Whoever has nothing left to fight moves on together
+    sendTo(group.filter(units.isStandingIdle), target, target.radius + 4);
+  };
+
+  const manageArmy = (army: GameUnit[], own: GameUnit[]) => {
+    const foes = units.getTeamUnits('blue');
+    if (wave.size > 0) manageAttack(foes);
+
+    const reserve = army.filter((u) => !wave.has(u));
+    if (reserve.length === 0) return;
+
+    const threat = findThreat(foes, own);
+    if (threat) {
+      for (const u of reserve) {
+        const busy = u.task === 'attack_unit' && u.targetEnemyUnit?.alive;
+        if (!busy && nav.isReachable(u.pos.x, u.pos.z, threat.pos.x, threat.pos.z)) units.orderAttackUnit(u, threat);
+      }
+      return;
+    }
+
+    const wantedSize = Math.min(MAX_WAVE_SIZE, FIRST_WAVE_SIZE + wavesLaunched * WAVE_GROWTH);
+    // A stalled economy must not mean eternal peace: attack with less if it takes too long
+    const patience = Math.max(0, clock - nextAttackAt - 60) / 30;
+    const ready = clock >= nextAttackAt && reserve.length >= Math.max(3, wantedSize - patience);
+    if (wave.size === 0 && ready) {
+      const target = attackTarget(rally);
+      if (!target) return;
+      wave = new Set(reserve);
+      launchSize = reserve.length;
+      wavesLaunched++;
+      sendTo(reserve, target, target.radius + 4);
+      return;
+    }
+
+    sendTo(
+      reserve.filter((u) => units.isStandingIdle(u) && dist(u.pos, rally) > 12),
+      rally,
+      4
+    );
+  };
+
+  return {
+    addResource(kind, amount) {
+      resources[kind] += amount;
+    },
+    addFoodCapacity(amount) {
+      foodCapacity += amount;
+    },
+    update(dt) {
+      clock += dt;
+      trainTimer = Math.max(0, trainTimer - dt);
+      thinkTimer -= dt;
+      if (thinkTimer > 0) return;
+      thinkTimer = THINK_INTERVAL;
+
+      const own = units.getTeamUnits('red');
+      const workers = own.filter((u) => u.unitType === 'worker');
+      const army = own.filter((u) => u.unitType !== 'worker' && !u.garrison);
+      const wanted = nextBuilding(workers, army);
+      manageBuildings(workers, wanted);
+      manageWorkers(workers, wanted);
+      manageTraining(workers, army, wanted);
+      manageArmy(army, own);
+    },
+    getStatus() {
+      return {
+        phase: wave.size > 0 ? 'attack' : 'gather',
+        resources: { ...resources },
+        foodCapacity,
+        wavesLaunched,
+        waveSize: wave.size,
+      };
+    },
+  };
+}

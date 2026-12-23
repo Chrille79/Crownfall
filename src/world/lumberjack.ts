@@ -16,6 +16,22 @@ export type WorkerCommandMode = 'idle' | 'wood' | 'stone' | 'gold';
 export type UnitType = 'worker' | 'knight' | 'archer';
 export type UnitTeam = 'blue' | 'red';
 
+export const UNIT_COSTS: Record<UnitType, { gold: number; wood: number; food: number; requiresBarracks: boolean; label: string }> = {
+  worker: { gold: 50, wood: 0, food: 1, requiresBarracks: false, label: 'Arbetare' },
+  knight: { gold: 90, wood: 20, food: 2, requiresBarracks: true, label: 'Riddare' },
+  archer: { gold: 80, wood: 30, food: 1, requiresBarracks: true, label: 'Bågskytt' },
+};
+
+export const STARTING_RESOURCES: Record<ResourceKind, number> = { wood: 100, stone: 50, gold: 250 };
+
+/** What a team's units need to know about their own base. */
+export interface TeamBase {
+  construction: ConstructionSystem;
+  lumberDropoffPos: THREE.Vector3;
+  keepDropoffPos: THREE.Vector3;
+  lumberMill?: EnemyBuilding;
+}
+
 export interface HpBarDescriptor {
   id: string;
   x: number;
@@ -51,7 +67,7 @@ export interface LumberjackSystem {
   getPositions: () => THREE.Vector3[];
   getUnitCount: () => number;
   getArmyCount: () => number;
-  getFoodUsed: () => number;
+  getFoodUsed: (team?: UnitTeam) => number;
   getSelectedCount: () => number;
   getPrimaryPosition: () => THREE.Vector3;
   getPrimaryYaw: () => number;
@@ -78,6 +94,14 @@ export interface LumberjackSystem {
     fowQuery?: (x: number, z: number) => { explored: number; visible: number }
   ) => void;
   getHpBars: (fowQuery?: (x: number, z: number) => { explored: number; visible: number }) => HpBarDescriptor[];
+  /** Living units and orders for the AI player. Garrison units are included; see `garrison`. */
+  getTeamUnits: (team: UnitTeam) => GameUnit[];
+  orderMove: (u: GameUnit, x: number, z: number) => void;
+  orderAttackUnit: (u: GameUnit, foe: GameUnit) => void;
+  orderBuild: (u: GameUnit, site: ConstructionSite) => boolean;
+  /** Makes `kind` the worker's standing job. Returns false if there is none left to gather. */
+  orderGather: (u: GameUnit, kind: ResourceKind) => boolean;
+  isStandingIdle: (u: GameUnit) => boolean;
   resetStart: () => void;
   update: (
     dt: number,
@@ -266,9 +290,10 @@ interface ArrowProjectile {
   targetBuilding: EnemyBuilding | null;
 }
 
-interface GameUnit {
+export interface GameUnit {
   id: number;
   team: UnitTeam;
+  garrison: boolean; // Placed by the map: free of food cost and never sent out by the AI player
   unitType: UnitType;
   foodCost: number;
   hp: number;
@@ -331,20 +356,23 @@ export async function buildLumberjackSystem(
   treeManager: InteractiveTreeManager,
   economyNodes: EconomyNodesManager,
   enemyBuildings: EnemyBuildingsManager,
-  construction: ConstructionSystem,
-  lumberDropoffPos: THREE.Vector3,
-  keepDropoffPos: THREE.Vector3,
+  bases: { blue: TeamBase; red: TeamBase | null },
   onSelectionChange?: (selectedCount: number, totalCount: number) => void,
-  onDeliverResource?: (kind: ResourceKind, amount: number, worldPos: THREE.Vector3) => void,
+  onDeliverResource?: (kind: ResourceKind, amount: number, worldPos: THREE.Vector3, team: UnitTeam) => void,
   onBuildingDestroyed?: (b: EnemyBuilding) => void,
-  onEnemyKilled?: (bountyGold: number, worldPos: THREE.Vector3) => void
+  onUnitKilled?: (team: UnitTeam, bountyGold: number, worldPos: THREE.Vector3) => void,
+  onAttacked?: (team: UnitTeam, x: number, z: number) => void
 ): Promise<LumberjackSystem> {
   const assets = await loadCharacterAssets();
 
   const group = new THREE.Group();
   group.name = `GameUnits_${map.id}`;
 
-  const matCache = new Map<THREE.Material, THREE.Material>();
+  const baseOf = (team: UnitTeam): TeamBase => bases[team] ?? bases.blue;
+  const allSites = (): ConstructionSite[] =>
+    bases.red ? [...bases.blue.construction.getSites(), ...bases.red.construction.getSites()] : [...bases.blue.construction.getSites()];
+
+  const matCache = new Map<THREE.Material, Map<string, THREE.Material>>();
   const enhanceHierarchy = (root: THREE.Object3D, tintHex?: string) => {
     root.traverse((obj) => {
       if ((obj as THREE.Mesh).isMesh) {
@@ -355,18 +383,16 @@ export async function buildLumberjackSystem(
         const orig = mesh.material;
         if (orig && !Array.isArray(orig) && (orig as THREE.MeshStandardMaterial).isMeshStandardMaterial) {
           const stdOrig = orig as THREE.MeshStandardMaterial;
-          if (tintHex) {
-            const tinted = enhanceStylizedMaterial(stdOrig, sharedUniforms, { roughness: 0.62 });
-            tinted.color = new THREE.Color(tintHex);
-            mesh.material = tinted;
-          } else {
-            let enhanced = matCache.get(stdOrig);
-            if (!enhanced) {
-              enhanced = enhanceStylizedMaterial(stdOrig, sharedUniforms, { roughness: 0.72 });
-              matCache.set(stdOrig, enhanced);
-            }
-            mesh.material = enhanced;
+          let variants = matCache.get(stdOrig);
+          if (!variants) matCache.set(stdOrig, (variants = new Map()));
+          let enhanced = variants.get(tintHex ?? '');
+          if (!enhanced) {
+            const mat = enhanceStylizedMaterial(stdOrig, sharedUniforms, { roughness: tintHex ? 0.62 : 0.72 });
+            if (tintHex) mat.color = new THREE.Color(tintHex);
+            enhanced = mat;
+            variants.set(tintHex ?? '', enhanced);
           }
+          mesh.material = enhanced;
         }
       }
     });
@@ -589,6 +615,7 @@ export async function buildLumberjackSystem(
 
   const applyDamageToUnit = (target: GameUnit, damage: number, source: 'melee' | 'arrow' = 'melee') => {
     if (!target.alive) return;
+    onAttacked?.(target.team, target.pos.x, target.pos.z);
     target.hp = Math.max(0, target.hp - damage);
     spawnImpactChips('blood', target.pos.x, target.pos.y, target.pos.z, 4, 0.75);
     soundManager.playAt(source === 'arrow' ? 'arrowHit' : 'meleeHit', target.pos.x, target.pos.z);
@@ -604,15 +631,14 @@ export async function buildLumberjackSystem(
       switchUnitAnim(target, 'death');
       soundManager.playAt('unitDeath', target.pos.x, target.pos.z);
 
-      if (target.team === 'red') {
-        onEnemyKilled?.(25, new THREE.Vector3(target.pos.x, target.pos.y + 2.8, target.pos.z));
-      }
+      onUnitKilled?.(target.team, 25, new THREE.Vector3(target.pos.x, target.pos.y + 2.8, target.pos.z));
       refreshSelectionRings();
     }
   };
 
   const applyDamageToBuilding = (b: EnemyBuilding, damage: number, source: 'melee' | 'arrow' = 'melee') => {
     if (b.destroyed) return;
+    onAttacked?.(b.team, b.x, b.z);
     const res = enemyBuildings.damageBuilding(b, damage);
     spawnImpactChips(
       res.destroyedNow ? 'fire' : 'stone',
@@ -637,7 +663,8 @@ export async function buildLumberjackSystem(
     z: number,
     yaw: number,
     team: UnitTeam = 'blue',
-    initialRole: ResourceKind = 'wood'
+    initialRole: ResourceKind = 'wood',
+    garrison = false
   ): GameUnit => {
     const id = nextUnitId++;
     const unitRoot = new THREE.Group();
@@ -801,8 +828,9 @@ export async function buildLumberjackSystem(
     const unit: GameUnit = {
       id,
       team,
+      garrison,
       unitType,
-      foodCost: unitType === 'knight' ? 2 : 1,
+      foodCost: garrison ? 0 : UNIT_COSTS[unitType].food,
       hp: maxHp,
       maxHp,
       attackDamage,
@@ -862,7 +890,12 @@ export async function buildLumberjackSystem(
     createUnitInstance('worker', sp.x, sp.z, sp.yaw, 'blue', sp.role ?? 'wood');
   }
   for (const esp of map.enemyUnitSpawns) {
-    createUnitInstance(esp.unitType, esp.x, esp.z, esp.yaw, 'red');
+    createUnitInstance(esp.unitType, esp.x, esp.z, esp.yaw, 'red', 'wood', true);
+  }
+  if (bases.red) {
+    for (const sp of map.enemyWorkerSpawns) {
+      createUnitInstance('worker', sp.x, sp.z, sp.yaw, 'red', sp.role ?? 'wood');
+    }
   }
 
   let activeMode: WorkerCommandMode = 'wood';
@@ -870,9 +903,14 @@ export async function buildLumberjackSystem(
   const getSelectedBlueUnits = () => units.filter((u) => u.alive && u.team === 'blue' && u.selected);
 
   const getNearestLumberDropoff = (u: GameUnit): THREE.Vector3 => {
-    let best = lumberDropoffPos;
+    const base = baseOf(u.team);
+    const dropoffs = base.construction.getExtraLumberDropoffs();
+    if (!base.lumberMill?.destroyed) dropoffs.unshift(base.lumberDropoffPos);
+    // Without any lumber mill left, the keep takes the wood
+    if (dropoffs.length === 0) return base.keepDropoffPos;
+    let best = dropoffs[0];
     let bestD = Infinity;
-    for (const p of [lumberDropoffPos, ...construction.getExtraLumberDropoffs()]) {
+    for (const p of dropoffs) {
       if (!nav.resolveReachable(u.pos.x, u.pos.z, p.x, p.z, DROPOFF_REACH)) continue;
       const d = Math.hypot(u.pos.x - p.x, u.pos.z - p.z);
       if (d < bestD) {
@@ -908,7 +946,7 @@ export async function buildLumberjackSystem(
       }
       if (Math.hypot(x - c.x, z - c.z) < c.radius + pad) return false;
     }
-    const sites = construction.getSites();
+    const sites = allSites();
     for (let i = 0; i < sites.length; i++) {
       const s = sites[i];
       if (ignoreX !== undefined && ignoreZ !== undefined && Math.hypot(s.x - ignoreX, s.z - ignoreZ) < 1.5) {
@@ -1018,7 +1056,7 @@ export async function buildLumberjackSystem(
     clearUnitTargets(u);
     u.carryingKind = kind;
     u.carryingAmount = amount;
-    const dropPos = kind === 'wood' ? getNearestLumberDropoff(u) : keepDropoffPos;
+    const dropPos = kind === 'wood' ? getNearestLumberDropoff(u) : baseOf(u.team).keepDropoffPos;
     const ox = ((u.id % 3) - 1) * 1.3;
     const spot = nav.resolveReachable(u.pos.x, u.pos.z, dropPos.x + ox, dropPos.z, DROPOFF_REACH);
     if (!spot) {
@@ -1113,14 +1151,15 @@ export async function buildLumberjackSystem(
   };
 
   const findNearestAttackableBuilding = (u: GameUnit, maxDist: number) =>
-    enemyBuildings.findNearestAlive(u.pos.x, u.pos.z, maxDist, (b) => isInBuildingRange(u, b) || buildingStandPoint(u, b) !== null);
+    enemyBuildings.findNearestAlive(u.pos.x, u.pos.z, maxDist, (b) => b.team !== u.team && (isInBuildingRange(u, b) || buildingStandPoint(u, b) !== null));
 
   const assignNextByRole = (u: GameUnit, role: ResourceKind) => {
-    if (u.unitType !== 'worker' || u.team !== 'blue') {
+    if (u.unitType !== 'worker') {
       u.task = 'idle';
       switchUnitAnim(u, 'idle');
       return;
     }
+    const { lumberDropoffPos } = baseOf(u.team);
     if (role === 'wood') {
       const unitY = map.getTerrainHeight(u.pos.x, u.pos.z);
       const canReach = (t: HarvestableTree) => treeStandPoint(u, t) !== null;
@@ -1142,7 +1181,7 @@ export async function buildLumberjackSystem(
 
   const assignInitialRoles = () => {
     for (const u of units) {
-      if (u.team === 'blue' && u.unitType === 'worker') assignNextByRole(u, u.initialRole);
+      if (u.unitType === 'worker') assignNextByRole(u, u.initialRole);
     }
     refreshSelectionRings();
   };
@@ -1269,6 +1308,7 @@ export async function buildLumberjackSystem(
     const jitterX = (Math.random() - 0.5) * 2.2;
     const jitterZ = (Math.random() - 0.5) * 2.2;
     // Never spawn on ground that is cut off from the base (barracks can stand next to a cliff)
+    const { keepDropoffPos } = baseOf(team);
     const spot = nav.resolveReachable(keepDropoffPos.x, keepDropoffPos.z, x + jitterX, z + jitterZ) ?? { x, z };
     const u = createUnitInstance(unitType, spot.x, spot.z, 0.6, team, 'wood');
     if (team === 'blue') {
@@ -1282,6 +1322,8 @@ export async function buildLumberjackSystem(
         u.selected = true;
         orderMove(u, spot.x + 3.0, spot.z + 2.5);
       }
+    } else if (unitType === 'worker') {
+      assignNextByRole(u, 'wood');
     }
     refreshSelectionRings();
   };
@@ -1346,7 +1388,7 @@ export async function buildLumberjackSystem(
       clampedX,
       clampedZ,
       1.8,
-      (b) => !fowQuery || fowQuery(b.x, b.z).explored > 0.35 // Buildings stay known once explored
+      (b) => b.team === 'red' && !b.hidden && (!fowQuery || fowQuery(b.x, b.z).explored > 0.35) // Buildings stay known once explored
     );
     if (clickedBuilding) {
       pingMat.color.set('#ef4444');
@@ -1363,7 +1405,7 @@ export async function buildLumberjackSystem(
     const workers = targets.filter((u) => u.unitType === 'worker');
 
     // 4. Clicked an incomplete Construction Site -> send workers to finish building!
-    const nearSite = construction.findNearestIncompleteSite(clampedX, clampedZ);
+    const nearSite = bases.blue.construction.findNearestIncompleteSite(clampedX, clampedZ);
     if (nearSite && workers.length > 0 && Math.hypot(nearSite.x - clampedX, nearSite.z - clampedZ) < 4.5) {
       pingMat.color.set('#facc15');
       pingRing.position.set(nearSite.x, nearSite.y + 0.25, nearSite.z);
@@ -1479,6 +1521,22 @@ export async function buildLumberjackSystem(
 
   assignInitialRoles();
 
+  const removeUnit = (u: GameUnit) => {
+    u.mixer.stopAllAction();
+    u.mixer.uncacheRoot(u.charObj);
+    u.charObj.traverse((obj) => (obj as THREE.SkinnedMesh).skeleton?.dispose());
+    u.selectionRingMat.dispose();
+    group.remove(u.root);
+  };
+
+  // Work done by enemies in the fog must not be heard or seen
+  const workSound = (u: GameUnit, ...args: Parameters<typeof soundManager.playAt>) => {
+    if (u.root.visible) soundManager.playAt(...args);
+  };
+  const workChips = (u: GameUnit, ...args: Parameters<typeof spawnImpactChips>) => {
+    if (u.root.visible) spawnImpactChips(...args);
+  };
+
   const faceToward = (u: GameUnit, tx: number, tz: number, dt: number) => {
     const targetYaw = Math.atan2(tx - u.pos.x, tz - u.pos.z);
     const diff = ((targetYaw - u.yaw + Math.PI) % (Math.PI * 2)) - Math.PI;
@@ -1537,10 +1595,10 @@ export async function buildLumberjackSystem(
     getArmyCount() {
       return units.filter((u) => u.alive && u.team === 'blue' && u.unitType !== 'worker').length;
     },
-    getFoodUsed() {
+    getFoodUsed(team = 'blue') {
       let total = 0;
       for (const u of units) {
-        if (u.alive && u.team === 'blue') total += u.foodCost;
+        if (u.alive && u.team === team) total += u.foodCost;
       }
       return total;
     },
@@ -1549,11 +1607,11 @@ export async function buildLumberjackSystem(
     },
     getPrimaryPosition() {
       const sel = units.find((u) => u.alive && u.team === 'blue' && u.selected);
-      return (sel ?? units.find((u) => u.alive && u.team === 'blue') ?? units[0]).pos;
+      return (sel ?? units.find((u) => u.alive && u.team === 'blue'))?.pos ?? bases.blue.keepDropoffPos;
     },
     getPrimaryYaw() {
       const sel = units.find((u) => u.alive && u.team === 'blue' && u.selected);
-      return (sel ?? units.find((u) => u.alive && u.team === 'blue') ?? units[0]).yaw;
+      return (sel ?? units.find((u) => u.alive && u.team === 'blue'))?.yaw ?? 0;
     },
     getMode() {
       return activeMode;
@@ -1595,7 +1653,7 @@ export async function buildLumberjackSystem(
         });
       }
       for (const b of enemyBuildings.buildings) {
-        if (b.destroyed) continue;
+        if (b.destroyed || b.hidden) continue;
         if (fowQuery && fowQuery(b.x, b.z).visible < 0.35) continue;
         if (b.hp < b.maxHp || b.isKeep) {
           bars.push({
@@ -1605,12 +1663,31 @@ export async function buildLumberjackSystem(
             z: b.z,
             hp: b.hp,
             maxHp: b.maxHp,
-            isEnemy: true,
+            isEnemy: b.team === 'red',
             isBuilding: true,
           });
         }
       }
       return bars;
+    },
+    getTeamUnits(team) {
+      return units.filter((u) => u.alive && u.team === team);
+    },
+    orderMove,
+    orderAttackUnit: assignUnitAttackUnit,
+    orderBuild: assignUnitToBuildSite,
+    orderGather(u, kind) {
+      u.initialRole = kind;
+      if (u.carryingKind) sendUnitToDeliver(u, u.carryingKind, u.carryingAmount || RESOURCE_PER_TRIP);
+      else assignNextByRole(u, kind);
+      return u.task !== 'idle';
+    },
+    isStandingIdle(u) {
+      return (
+        u.task === 'idle' &&
+        u.pathQueue.length === 0 &&
+        Math.hypot(u.moveTarget.x - u.pos.x, u.moveTarget.z - u.pos.z) < 1.0
+      );
     },
     resetStart,
     update(dt: number, elapsed: number, fowQuery) {
@@ -1620,17 +1697,17 @@ export async function buildLumberjackSystem(
       const pickDur = assets.pickaxeClip.duration || 1.0;
       const hammerDur = assets.hammerClip.duration || 1.0;
 
-      // 1. Enemy Red Guard Towers fire arrows at nearby Blue units!
+      // 1. Guard towers of both teams fire arrows at nearby enemies!
       for (const b of enemyBuildings.buildings) {
         if (b.destroyed || !b.isTower || b.towerCooldown > 0) continue;
-        const target = findNearestEnemyUnit(b.x, b.z, 'red', 19.5);
+        const target = findNearestEnemyUnit(b.x, b.z, b.team, 19.5);
         if (target) {
           b.towerCooldown = 1.45;
           spawnArrow(
             new THREE.Vector3(b.x, b.y + 7.2, b.z),
             new THREE.Vector3(target.pos.x, target.pos.y + 1.4, target.pos.z),
             12,
-            'red',
+            b.team,
             target,
             null
           );
@@ -1638,6 +1715,12 @@ export async function buildLumberjackSystem(
       }
 
       // 2. Update all units (Blue + Red)
+      for (let i = units.length - 1; i >= 0; i--) {
+        if (!units[i].alive && units[i].deathTimer <= 0) {
+          removeUnit(units[i]);
+          units.splice(i, 1);
+        }
+      }
       for (let i = 0; i < units.length; i++) {
         const u = units[i];
         u.mixer.update(dt);
@@ -1661,12 +1744,12 @@ export async function buildLumberjackSystem(
         if (u.attackCooldown > 0) u.attackCooldown = Math.max(0, u.attackCooldown - dt);
 
         // Auto-aggro for idle soldiers & Red defenders!
-        if (u.task === 'idle' && (u.unitType !== 'worker' || u.team === 'red')) {
+        if (u.task === 'idle' && u.unitType !== 'worker') {
           const aggroRange = u.team === 'red' ? 16.5 : 15.0;
           const nearEnemy = findFoeToEngage(u, aggroRange);
           if (nearEnemy) {
             assignUnitAttackUnit(u, nearEnemy);
-          } else if (u.team === 'blue' && u.unitType !== 'worker') {
+          } else {
             const nearBldg = findNearestAttackableBuilding(u, 14.5);
             if (nearBldg) assignUnitAttackBuilding(u, nearBldg);
           }
@@ -1679,7 +1762,7 @@ export async function buildLumberjackSystem(
             u.targetEnemyUnit = null;
             const nextFoe = findFoeToEngage(u, 16.5);
             const nextBldg =
-              !nextFoe && u.team === 'blue' && u.unitType !== 'worker'
+              !nextFoe && u.unitType !== 'worker'
                 ? findNearestAttackableBuilding(u, 16.0)
                 : null;
             if (nextFoe) u.targetEnemyUnit = nextFoe;
@@ -1836,7 +1919,7 @@ export async function buildLumberjackSystem(
               moveUnitStep(u, u.moveTarget.x, u.moveTarget.z, spd, dt);
 
               // Soldiers walking past an enemy auto-engage if very close (< 9m)!
-              if (u.task === 'walk' && u.team === 'blue' && u.unitType !== 'worker') {
+              if (u.task === 'walk' && u.unitType !== 'worker') {
                 const bumpEnemy = findFoeToEngage(u, 8.5);
                 if (bumpEnemy) assignUnitAttackUnit(u, bumpEnemy);
               }
@@ -1851,7 +1934,7 @@ export async function buildLumberjackSystem(
               nextPt.z
             );
           } else if (u.task === 'to_build' || u.task === 'building') {
-            if (!u.targetSite || u.targetSite.completed) {
+            if (!u.targetSite || u.targetSite.completed || u.targetSite.destroyed) {
               u.targetSite = null;
               assignNextByRole(u, u.initialRole);
             } else {
@@ -1862,8 +1945,8 @@ export async function buildLumberjackSystem(
 
               const normTime = (u.actions.hammer.time % hammerDur) / hammerDur;
               if (u.lastSwingNormTime < 0.45 && normTime >= 0.45) {
-                soundManager.playAt('hammer', u.targetSite.x, u.targetSite.z);
-                spawnImpactChips(
+                workSound(u, 'hammer', u.targetSite.x, u.targetSite.z);
+                workChips(u, 
                   'wood',
                   (u.pos.x + u.targetSite.x) * 0.5,
                   u.targetSite.y + 0.4,
@@ -1873,7 +1956,7 @@ export async function buildLumberjackSystem(
               }
               u.lastSwingNormTime = normTime;
 
-              const done = construction.advanceConstruction(u.targetSite, dt);
+              const done = baseOf(u.team).construction.advanceConstruction(u.targetSite, dt);
               if (done) {
                 u.targetSite = null;
                 assignNextByRole(u, u.initialRole);
@@ -1883,13 +1966,14 @@ export async function buildLumberjackSystem(
             const deliveredKind = u.carryingKind;
             const deliveredAmt = u.carryingAmount || RESOURCE_PER_TRIP;
             const dropPos =
-              deliveredKind === 'wood' ? getNearestLumberDropoff(u) : keepDropoffPos;
+              deliveredKind === 'wood' ? getNearestLumberDropoff(u) : baseOf(u.team).keepDropoffPos;
             u.carryingKind = null;
             u.carryingAmount = 0;
             onDeliverResource?.(
               deliveredKind,
               deliveredAmt,
-              new THREE.Vector3(dropPos.x, dropPos.y + 3.4, dropPos.z)
+              new THREE.Vector3(dropPos.x, dropPos.y + 3.4, dropPos.z),
+              u.team
             );
             assignNextByRole(u, deliveredKind);
           } else if (u.task === 'to_tree' || u.task === 'chopping') {
@@ -1908,8 +1992,8 @@ export async function buildLumberjackSystem(
                 const swingX = tx - u.pos.x;
                 const swingZ = tz - u.pos.z;
                 const res = treeManager.hitTree(u.targetTree, swingX, swingZ);
-                soundManager.playAt('chop', tx, tz);
-                spawnImpactChips(
+                workSound(u, 'chop', tx, tz);
+                workChips(u, 
                   'wood',
                   (u.pos.x + tx) * 0.5,
                   u.targetTree.y,
@@ -1917,8 +2001,8 @@ export async function buildLumberjackSystem(
                   res.felled ? 9 : 5
                 );
                 if (res.felled && res.log) {
-                  soundManager.playAt('treeCreak', tx, tz);
-                  window.setTimeout(() => soundManager.playAt('treeThud', tx, tz), 380);
+                  workSound(u, 'treeCreak', tx, tz);
+                  window.setTimeout(() => workSound(u, 'treeThud', tx, tz), 380);
                   u.targetTree = null;
                   u.pendingLog = res.log;
                   u.pickupTimer = 0.62;
@@ -1940,8 +2024,8 @@ export async function buildLumberjackSystem(
               const normTime = (u.actions.pickaxe.time % pickDur) / pickDur;
               if (u.lastSwingNormTime < 0.45 && normTime >= 0.45) {
                 u.miningHits++;
-                soundManager.playAt('mine', u.targetStone.x, u.targetStone.z);
-                spawnImpactChips(
+                workSound(u, 'mine', u.targetStone.x, u.targetStone.z);
+                workChips(u, 
                   'stone',
                   (u.pos.x + u.targetStone.x) * 0.5,
                   u.targetStone.y,
@@ -1969,8 +2053,8 @@ export async function buildLumberjackSystem(
               const normTime = (u.actions.pickaxe.time % pickDur) / pickDur;
               if (u.lastSwingNormTime < 0.45 && normTime >= 0.45) {
                 u.miningHits++;
-                soundManager.playAt('mine', u.targetMine.x, u.targetMine.z);
-                spawnImpactChips(
+                workSound(u, 'mine', u.targetMine.x, u.targetMine.z);
+                workChips(u, 
                   'gold',
                   (u.pos.x + u.targetMine.x) * 0.5,
                   u.targetMine.y,
@@ -2109,7 +2193,7 @@ export async function buildLumberjackSystem(
       }
 
       // Pass B: Solid Obstacle Hitboxes (Buildings, Construction Sites, Stone Quarries, Standing Trees)
-      const sites = construction.getSites();
+      const sites = allSites();
       const pushOutFromCircle = (u: GameUnit, ox: number, oz: number, obsR: number) => {
         const minD = obsR + unitR;
         const dx = u.pos.x - ox;

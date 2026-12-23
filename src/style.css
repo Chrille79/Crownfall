@@ -513,6 +513,24 @@ body,
   pointer-events: none;
 }
 
+#alert-banner {
+  position: fixed;
+  top: 104px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 16;
+  padding: 8px 18px;
+  border-radius: 999px;
+  background: rgba(46, 14, 14, 0.92);
+  border: 1px solid #f87171;
+  color: #fecaca;
+  font-size: 13px;
+  font-weight: 600;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  pointer-events: none;
+}
+
+#alert-banner.hidden,
 #placement-banner.hidden,
 .cmd-grid.hidden {
   display: none;

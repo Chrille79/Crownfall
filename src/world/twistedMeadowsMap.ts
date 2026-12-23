@@ -443,8 +443,8 @@ export function getTwistedMeadowsMap(): WorldMapData {
     staticVisionSources: [
       { x: TM_BLUE_BASE.x - 4, z: TM_BLUE_BASE.z + 4, y: blueBaseY + 4, radius: 32 },
       { x: TM_BLUE_MINE.x, z: TM_BLUE_MINE.z, y: blueBaseY + 2, radius: 18 },
-      { x: -49, z: 68, y: blueBaseY + 3, radius: 18 }, // East ramp watchtower
-      { x: -70, z: 45, y: blueBaseY + 3, radius: 18 }, // North ramp watchtower
+      { x: -51, z: 61, y: blueBaseY + 3, radius: 18 }, // East ramp watchtower
+      { x: -63, z: 47, y: blueBaseY + 3, radius: 18 }, // North ramp watchtower
     ],
     // 5 Alliance Workers showcasing the complete 4-resource economy (3 Trä, 1 Sten, 1 Guld!)
     workerSpawns: [
@@ -466,6 +466,14 @@ export function getTwistedMeadowsMap(): WorldMapData {
       { x: -66, z: -72, yaw: 0.7, unitType: 'archer' },
       { x: 73, z: 68, yaw: -2.2, unitType: 'knight' },
       { x: 66, z: 72, yaw: -2.4, unitType: 'archer' },
+    ],
+    // The AI player starts with the same 5 workers as the player
+    enemyWorkerSpawns: [
+      { x: 60, z: -76, yaw: -2.6, role: 'wood' },
+      { x: 72, z: -81, yaw: 2.9, role: 'wood' },
+      { x: 61, z: -71, yaw: 2.1, role: 'wood' },
+      { x: 79, z: -58, yaw: 0.6, role: 'stone' },
+      { x: 82, z: -62, yaw: 0.9, role: 'gold' },
     ],
     minimapLandmarks: [
       { x: TM_BLUE_BASE.x - 4, z: TM_BLUE_BASE.z + 4, color: '#38bdf8', size: 8, shape: 'square' },
@@ -490,6 +498,8 @@ export const TWISTED_MEADOWS_EXTRA_ASSETS: string[] = [
   'buildings/red/building_mine_red.gltf',
   'buildings/red/building_tower_B_red.gltf',
   'buildings/red/building_windmill_red.gltf',
+  'buildings/red/building_barracks_red.gltf',
+  'buildings/red/building_lumbermill_red.gltf',
   'buildings/yellow/building_mine_yellow.gltf',
   'buildings/neutral/building_destroyed.gltf',
 ];
@@ -587,6 +597,19 @@ export function buildTwistedMeadowsProps(
     blueKeepYaw,
     7.5
   );
+  enemyBuildings.registerBuilding({
+    team: 'blue',
+    name: 'Slottet',
+    x: TM_BLUE_BASE.x - 4,
+    y: blueKeep.y,
+    z: TM_BLUE_BASE.z + 4,
+    radius: 5.8,
+    scale: 4.3,
+    maxHp: 1600,
+    isKeep: true,
+    bountyGold: 200,
+    mesh: blueKeep.obj,
+  });
   addWindowGlow(TM_BLUE_BASE.x - 1.7, blueKeep.y + 4.0, TM_BLUE_BASE.z + 1.7, blueKeepYaw, 1.1, 1.7);
   chimneyPositions.push(new THREE.Vector3(TM_BLUE_BASE.x - 6, blueKeep.y + 8.5, TM_BLUE_BASE.z + 6));
 
@@ -619,6 +642,19 @@ export function buildTwistedMeadowsProps(
     0.55,
     4.2
   );
+  enemyBuildings.registerBuilding({
+    team: 'blue',
+    name: 'Väderkvarn',
+    x: blueMillPos.x,
+    y: blueWindmill.y,
+    z: blueMillPos.z,
+    radius: 3.5,
+    scale: 3.65,
+    maxHp: 250,
+    bountyGold: 35,
+    foodBonus: 6,
+    mesh: blueWindmill.obj,
+  });
   const blueFan = blueWindmill.obj.getObjectByName('building_windmill_top_fan_blue');
   if (blueFan) animatedParts.push({ mesh: blueFan, axis: 'z', speed: 1.5 });
 
@@ -674,6 +710,32 @@ export function buildTwistedMeadowsProps(
   // Two Alliance Guard Towers overlooking Blue's East & North ramps
   const blueTowerE = placeModel('buildings/blue/building_tower_B_blue.gltf', -51, 61, 3.5, Math.PI * 0.4, 4.2);
   const blueTowerN = placeModel('buildings/blue/building_tower_B_blue.gltf', -63, 47, 3.5, -Math.PI * 0.15, 4.2);
+  enemyBuildings.registerBuilding({
+    team: 'blue',
+    name: 'Vakttorn',
+    x: -51,
+    y: blueTowerE.y,
+    z: 61,
+    radius: 3.4,
+    scale: 3.5,
+    maxHp: 400,
+    isTower: true,
+    bountyGold: 50,
+    mesh: blueTowerE.obj,
+  });
+  enemyBuildings.registerBuilding({
+    team: 'blue',
+    name: 'Vakttorn',
+    x: -63,
+    y: blueTowerN.y,
+    z: 47,
+    radius: 3.4,
+    scale: 3.5,
+    maxHp: 400,
+    isTower: true,
+    bountyGold: 50,
+    mesh: blueTowerN.obj,
+  });
   torchAnchors.push(
     { pos: new THREE.Vector3(TM_BLUE_BASE.x + 1.5, blueKeep.y + 0.1, TM_BLUE_BASE.z - 1.5), hasPointLight: true },
     { pos: new THREE.Vector3(-48.5, blueTowerE.y + 0.1, 63.0), hasPointLight: true },
@@ -682,6 +744,18 @@ export function buildTwistedMeadowsProps(
 
   // Starter Blue Lumber Mill (Brädgård) tucked right between Blue Keep and the SW timberline!
   const blueLumberMill = placeModel('buildings/blue/building_lumbermill_blue.gltf', -66, 75, 3.65, -2.55, 4.6);
+  const blueLumberMillBuilding = enemyBuildings.registerBuilding({
+    team: 'blue',
+    name: 'Brädgård',
+    x: -66,
+    y: blueLumberMill.y,
+    z: 75,
+    radius: 3.8,
+    scale: 3.65,
+    maxHp: 280,
+    bountyGold: 40,
+    mesh: blueLumberMill.obj,
+  });
   const lumberDropoffPos = new THREE.Vector3(-66.0, blueLumberMill.y, 78.6);
   placeModel('decoration/props/flag_blue.gltf', TM_BLUE_BASE.x + 3.5, TM_BLUE_BASE.z + 2.5, 4.5, 0.5, 1.2);
   placeModel('decoration/props/resource_lumber.gltf', -61.8, 74.2, 3.4, 0.4, 2.0);
@@ -706,7 +780,7 @@ export function buildTwistedMeadowsProps(
     z: TM_RED_BASE.z - 4,
     radius: 5.8,
     scale: 4.3,
-    maxHp: 520,
+    maxHp: 1600,
     isKeep: true,
     bountyGold: 200,
     mesh: redKeep.obj,
@@ -739,7 +813,7 @@ export function buildTwistedMeadowsProps(
     z: -61,
     radius: 3.4,
     scale: 3.5,
-    maxHp: 220,
+    maxHp: 400,
     isTower: true,
     bountyGold: 50,
     mesh: redTowerW.obj,
@@ -752,20 +826,20 @@ export function buildTwistedMeadowsProps(
     z: -47,
     radius: 3.4,
     scale: 3.5,
-    maxHp: 220,
+    maxHp: 400,
     isTower: true,
     bountyGold: 50,
     mesh: redTowerS.obj,
   });
   const redLm = placeModel('buildings/red/building_lumbermill_red.gltf', 66, -75, 3.65, 0.58, 4.6);
-  enemyBuildings.registerBuilding({
+  const redLumberMillBuilding = enemyBuildings.registerBuilding({
     name: 'Röd Brädgård',
     x: 66,
     y: redLm.y,
     z: -75,
     radius: 3.8,
     scale: 3.65,
-    maxHp: 180,
+    maxHp: 280,
     bountyGold: 40,
     mesh: redLm.obj,
   });
@@ -785,8 +859,9 @@ export function buildTwistedMeadowsProps(
     z: redMillPos.z,
     radius: 3.5,
     scale: 3.65,
-    maxHp: 160,
+    maxHp: 250,
     bountyGold: 35,
+    foodBonus: 6,
     mesh: redWindmill.obj,
   });
   const redFan = redWindmill.obj.getObjectByName('building_windmill_top_fan_red');
@@ -1100,6 +1175,12 @@ export function buildTwistedMeadowsProps(
     enemyBuildings,
     lumberDropoffPos,
     keepDropoffPos,
+    lumberMill: blueLumberMillBuilding,
+    redBase: {
+      keepDropoffPos: new THREE.Vector3(TM_RED_BASE.x + 2.2, redKeep.y, TM_RED_BASE.z + 2.0),
+      lumberDropoffPos: new THREE.Vector3(66.0, redLm.y, -78.6),
+      lumberMill: redLumberMillBuilding,
+    },
     foodCapacity: 12,
   };
 }

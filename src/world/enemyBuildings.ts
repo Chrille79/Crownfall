@@ -1,8 +1,11 @@
 import * as THREE from 'three';
 import { AssetBank } from './assets';
+import type { UnitTeam } from './lumberjack';
 
+/** Any destructible building. Both teams' buildings live in the same manager; check `team`. */
 export interface EnemyBuilding {
   id: number;
+  team: UnitTeam;
   name: string;
   x: number;
   y: number;
@@ -19,12 +22,15 @@ export interface EnemyBuilding {
   shakeTimer: number;
   towerCooldown: number;
   bountyGold: number;
+  foodBonus: number; // Food capacity the owner loses if it falls
+  hidden: boolean; // Built out of the player's sight and not discovered yet
 }
 
 export interface EnemyBuildingsManager {
   group: THREE.Group;
   buildings: EnemyBuilding[];
   registerBuilding: (params: {
+    team?: UnitTeam;
     name: string;
     x: number;
     y: number;
@@ -35,6 +41,8 @@ export interface EnemyBuildingsManager {
     isKeep?: boolean;
     isTower?: boolean;
     bountyGold?: number;
+    foodBonus?: number;
+    hidden?: boolean;
     mesh: THREE.Object3D;
   }) => EnemyBuilding;
   findAtPoint: (x: number, z: number, extraPad?: number, accept?: (b: EnemyBuilding) => boolean) => EnemyBuilding | null;
@@ -57,6 +65,7 @@ export function createEnemyBuildingsManager(bank: AssetBank): EnemyBuildingsMana
     registerBuilding(params) {
       const b: EnemyBuilding = {
         id: nextId++,
+        team: params.team ?? 'red',
         name: params.name,
         x: params.x,
         y: params.y,
@@ -73,6 +82,8 @@ export function createEnemyBuildingsManager(bank: AssetBank): EnemyBuildingsMana
         shakeTimer: 0,
         towerCooldown: 0.4,
         bountyGold: params.bountyGold ?? (params.isKeep ? 150 : 40),
+        foodBonus: params.foodBonus ?? 0,
+        hidden: params.hidden ?? false,
       };
       buildings.push(b);
       return b;

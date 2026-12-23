@@ -8,6 +8,7 @@ import { ao } from 'three/examples/jsm/tsl/display/GTAONode.js';
 import { soundManager } from './audio/soundManager';
 import { createRTSCamera } from './controls/rtsCamera';
 import { createMinimap } from './ui/minimap';
+import { type AiPlayer, createAiPlayer } from './world/aiPlayer';
 import { createAssetBank } from './world/assets';
 import { TimeOfDayPreset, buildAtmosphere } from './world/atmosphere';
 import {
@@ -24,6 +25,10 @@ import { KAYKIT_TERRAIN_ASSETS, buildKayKitHexTerrain } from './world/kaykitHexT
 import {
   LumberjackSystem,
   ResourceKind,
+  STARTING_RESOURCES,
+  TeamBase,
+  UNIT_COSTS,
+  UnitTeam,
   UnitType,
   WorkerCommandMode,
   buildLumberjackSystem,
@@ -57,6 +62,9 @@ interface ActiveMapRuntime {
   economyNodes: EconomyNodesManager;
   enemyBuildings: EnemyBuildingsManager;
   construction: ConstructionSystem;
+  redConstruction: ConstructionSystem | null;
+  ai: AiPlayer | null; // Null on maps where red is just an outpost
+  gameOver: boolean;
   keepDropoffPos: THREE.Vector3;
   foodCapacity: number;
   fogOfWar: FogOfWarSystem;
@@ -84,6 +92,9 @@ async function bootstrap() {
   const hpBarsLayerEl = document.getElementById('hp-bars-layer') as HTMLDivElement;
   const hpBarDom = new Map<string, HTMLDivElement>();
   const victoryOverlayEl = document.getElementById('victory-overlay') as HTMLDivElement;
+  const victoryIconEl = document.getElementById('victory-icon') as HTMLDivElement;
+  const victoryTitleEl = document.getElementById('victory-title') as HTMLHeadingElement;
+  const alertBannerEl = document.getElementById('alert-banner') as HTMLDivElement;
   const victoryTextEl = document.getElementById('victory-text') as HTMLParagraphElement;
   const placementBannerEl = document.getElementById('placement-banner') as HTMLDivElement;
   const armyCountBtn = document.getElementById('btn-select-army') as HTMLButtonElement;
@@ -93,13 +104,7 @@ async function bootstrap() {
   const buildBtns = document.querySelectorAll<HTMLButtonElement>('[data-build]');
   const trainBtns = document.querySelectorAll<HTMLButtonElement>('[data-train]');
 
-  const UNIT_COSTS: Record<UnitType, { gold: number; wood: number; food: number; requiresBarracks: boolean; label: string }> = {
-    worker: { gold: 50, wood: 0, food: 1, requiresBarracks: false, label: 'Arbetare' },
-    knight: { gold: 90, wood: 20, food: 2, requiresBarracks: true, label: 'Riddare' },
-    archer: { gold: 80, wood: 30, food: 1, requiresBarracks: true, label: 'Bågskytt' },
-  };
-
-  const resources = { wood: 100, stone: 50, gold: 250 };
+  const resources = { ...STARTING_RESOURCES };
   let armyCount = 0;
   const projVec = new THREE.Vector3();
   const spawnFloatingPopup = (text: string, colorHex: string, worldPos: THREE.Vector3) => {
@@ -115,6 +120,22 @@ async function bootstrap() {
     el.style.top = `${sy}px`;
     floatingPopupsEl.appendChild(el);
     window.setTimeout(() => el.remove(), 1400);
+  };
+
+  let alertHideTimer = 0;
+  const showAlert = (text: string) => {
+    alertBannerEl.textContent = text;
+    alertBannerEl.classList.remove('hidden');
+    window.clearTimeout(alertHideTimer);
+    alertHideTimer = window.setTimeout(() => alertBannerEl.classList.add('hidden'), 4500);
+  };
+
+  const showGameResult = (won: boolean, text: string) => {
+    victoryIconEl.textContent = won ? '🏆' : '💀';
+    victoryTitleEl.textContent = won ? 'SEGER!' : 'NEDERLAG';
+    victoryTextEl.textContent = text;
+    victoryOverlayEl.classList.remove('hidden');
+    if (won) soundManager.playUI('victory');
   };
 
   const bumpEl = (el: HTMLElement) => {
@@ -254,6 +275,7 @@ async function bootstrap() {
   let activeTerrainStyle: 'custom' | 'kaykit' = 'custom';
   let activeRuntime: ActiveMapRuntime | null = null;
   let fowEnabled = true;
+  let aiEnabled = true;
   let activeUnitScale = 1.5;
 
   const unitButtons = document.querySelectorAll<HTMLButtonElement>('#unit-buttons .cam-btn');
@@ -322,26 +344,29 @@ async function bootstrap() {
     fogOfWar.setEnabled(fowEnabled);
     sharedUniforms.uFogOfWarEnabled.value = fowEnabled ? 1.0 : 0.0;
 
-    resources.wood = 100;
-    resources.stone = 50;
-    resources.gold = 250;
+    Object.assign(resources, STARTING_RESOURCES);
     armyCount = 0;
     victoryOverlayEl.classList.add('hidden');
+    alertBannerEl.classList.add('hidden');
     hpBarsLayerEl.innerHTML = '';
     hpBarDom.clear();
 
     const nav = createHexNavigation(map, worldProps.colliders);
-    const { keepDropoffPos, treeManager, economyNodes, buildBlockers } = worldProps;
+    const { keepDropoffPos, treeManager, economyNodes, enemyBuildings, buildBlockers } = worldProps;
     const isWithin = (o: { x: number; z: number }, x: number, z: number, dist: number) =>
       Math.hypot(o.x - x, o.z - z) < dist;
+    const constructions: ConstructionSystem[] = [];
     const isObstructed = (x: number, z: number) =>
       buildBlockers.some((b) => isWithin(b, x, z, b.r + 1.4)) ||
       treeManager.trees.some((t) => t.state !== 'felled' && isWithin(t, x, z, 2.6)) ||
-      economyNodes.stoneNodes.some((s) => s.remaining > 0 && isWithin(s, x, z, 4.0));
+      economyNodes.stoneNodes.some((s) => s.remaining > 0 && isWithin(s, x, z, 4.0)) ||
+      constructions.some((c) => c.getSites().some((s) => isWithin(s, x, z, 5.5)));
 
     const construction = createConstructionSystem(
+      'blue',
       assetBank,
       map,
+      enemyBuildings,
       worldProps.animatedParts,
       isObstructed,
       (x, z) => nav.isReachable(keepDropoffPos.x, keepDropoffPos.z, x, z),
@@ -363,6 +388,35 @@ async function bootstrap() {
       }
     );
     root.add(construction.group);
+    constructions.push(construction);
+
+    const { redBase } = worldProps;
+    let ai: AiPlayer | null = null;
+    let red: TeamBase | null = null;
+    if (redBase) {
+      const redConstruction = createConstructionSystem(
+        'red',
+        assetBank,
+        map,
+        enemyBuildings,
+        worldProps.animatedParts,
+        isObstructed,
+        (x, z) => nav.isReachable(redBase.keepDropoffPos.x, redBase.keepDropoffPos.z, x, z),
+        (_site, bp) => ai?.addFoodCapacity(bp.foodBonus)
+      );
+      root.add(redConstruction.group);
+      constructions.push(redConstruction);
+      red = { ...redBase, construction: redConstruction };
+    }
+
+    let lastAttackAlert = -Infinity;
+    const onAttacked = (team: UnitTeam, x: number, z: number) => {
+      // Only fights at home are worth a warning, not the ones the player went looking for
+      if (team !== 'blue' || !ai || !isWithin(keepDropoffPos, x, z, 50)) return;
+      const now = performance.now();
+      if (now - lastAttackAlert > 15000) showAlert('⚠️ Din bas är under attack!');
+      lastAttackAlert = now;
+    };
 
     const lumberjacks = await buildLumberjackSystem(
       assetBank,
@@ -373,12 +427,35 @@ async function bootstrap() {
       worldProps.treeManager,
       worldProps.economyNodes,
       worldProps.enemyBuildings,
-      construction,
-      worldProps.lumberDropoffPos,
-      worldProps.keepDropoffPos,
+      {
+        blue: {
+          construction,
+          lumberDropoffPos: worldProps.lumberDropoffPos,
+          keepDropoffPos,
+          lumberMill: worldProps.lumberMill,
+        },
+        red,
+      },
       syncSelectionUI,
-      addResource,
+      (kind, amount, worldPos, team) => {
+        if (team === 'blue') addResource(kind, amount, worldPos);
+        else ai?.addResource(kind, amount);
+      },
       (destroyedBldg) => {
+        for (const c of constructions) c.handleDestroyed(destroyedBldg);
+        if (destroyedBldg.team === 'blue') {
+          ai?.addResource('gold', destroyedBldg.bountyGold);
+          fogOfWar.removeStaticVisionAt(destroyedBldg.x, destroyedBldg.z);
+          if (activeRuntime) activeRuntime.foodCapacity -= destroyedBldg.foodBonus;
+          showAlert(`🔥 ${destroyedBldg.name} har förstörts!`);
+          refreshEconomyUI();
+          if (destroyedBldg.isKeep && activeRuntime && !activeRuntime.gameOver) {
+            activeRuntime.gameOver = true;
+            showGameResult(false, `Ditt slott har fallit – Röda Riket tog hem slaget om ${map.name}.`);
+          }
+          return;
+        }
+        ai?.addFoodCapacity(-destroyedBldg.foodBonus);
         resources.gold += destroyedBldg.bountyGold;
         bumpEl(resGoldEl);
         spawnFloatingPopup(
@@ -387,19 +464,27 @@ async function bootstrap() {
           new THREE.Vector3(destroyedBldg.x, destroyedBldg.y + 5.0, destroyedBldg.z)
         );
         refreshEconomyUI();
-        if (destroyedBldg.isKeep) {
-          victoryTextEl.textContent = `${destroyedBldg.name} har fallit i ruiner – du vann slaget om ${map.name}!`;
-          victoryOverlayEl.classList.remove('hidden');
-          soundManager.playUI('victory');
+        if (destroyedBldg.isKeep && activeRuntime && !activeRuntime.gameOver) {
+          activeRuntime.gameOver = true;
+          showGameResult(true, `${destroyedBldg.name} har fallit i ruiner – du vann slaget om ${map.name}!`);
         }
       },
-      (bountyGold, worldPos) => {
+      (team, bountyGold, worldPos) => {
+        if (team === 'blue') {
+          ai?.addResource('gold', bountyGold);
+          refreshEconomyUI(); // Food is free again
+          return;
+        }
         resources.gold += bountyGold;
         bumpEl(resGoldEl);
         spawnFloatingPopup(`+${bountyGold} 🪙`, '#fde047', worldPos);
         refreshEconomyUI();
-      }
+      },
+      onAttacked
     );
+    if (red) {
+      ai = createAiPlayer(map, nav, lumberjacks, enemyBuildings, red, worldProps.foodCapacity);
+    }
     root.add(lumberjacks.group);
     lumberjacks.setUnitScaleMultiplier(activeUnitScale);
     fogOfWar.setDynamicVisionPositions(lumberjacks.getPositions());
@@ -428,6 +513,9 @@ async function bootstrap() {
       economyNodes: worldProps.economyNodes,
       enemyBuildings: worldProps.enemyBuildings,
       construction,
+      redConstruction: red?.construction ?? null,
+      ai,
+      gameOver: false,
       keepDropoffPos: worldProps.keepDropoffPos,
       foodCapacity: worldProps.foodCapacity,
       fogOfWar,
@@ -530,6 +618,11 @@ async function bootstrap() {
     if (audioToggle.checked) soundManager.playUI('uiClick');
   });
 
+  const aiToggle = document.getElementById('toggle-ai') as HTMLInputElement;
+  aiToggle.addEventListener('change', () => {
+    aiEnabled = aiToggle.checked;
+  });
+
   // Worker resource assignment, select-all & camera focus controls
   unitButtons.forEach((btn) => {
     btn.addEventListener('click', () => {
@@ -618,11 +711,15 @@ async function bootstrap() {
     });
   });
 
+  const keepHasFallen = () =>
+    activeRuntime?.enemyBuildings.buildings.some((b) => b.team === 'blue' && b.isKeep && b.destroyed) ?? false;
+
   trainBtns.forEach((btn) => {
     btn.addEventListener('click', () => {
       if (!activeRuntime) return;
       const ut = btn.dataset.train as UnitType;
       const c = UNIT_COSTS[ut];
+      if (ut === 'worker' && keepHasFallen()) return;
       const foodUsed = activeRuntime.lumberjacks.getFoodUsed();
       if (foodUsed + c.food > activeRuntime.foodCapacity) return;
       if (resources.gold < c.gold || resources.wood < c.wood) return;
@@ -879,6 +976,8 @@ async function bootstrap() {
       const fowQuery = activeRuntime.fogOfWar.isEnabled()
         ? activeRuntime.fogOfWar.getVisibilityAt
         : undefined;
+      activeRuntime.redConstruction?.update(dt, fowQuery);
+      if (aiEnabled && !activeRuntime.gameOver) activeRuntime.ai?.update(dt);
       activeRuntime.lumberjacks.update(dt, elapsed, fowQuery);
       const unitPositions = activeRuntime.lumberjacks.getPositions();
       activeRuntime.fogOfWar.setDynamicVisionPositions(unitPositions);
@@ -925,6 +1024,7 @@ async function bootstrap() {
       minimap.update(
         activeRuntime.fogOfWar,
         unitPositions,
+        activeRuntime.lumberjacks.getTeamUnits('red').map((u) => u.pos),
         rtsCamera.getTarget(),
         rtsCamera.getDistance()
       );

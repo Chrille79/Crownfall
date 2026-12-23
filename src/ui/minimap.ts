@@ -7,6 +7,7 @@ export interface MinimapController {
   update: (
     fogOfWar: FogOfWarSystem,
     unitPositions: THREE.Vector3[],
+    enemyPositions: THREE.Vector3[],
     camTarget: THREE.Vector3,
     camDist: number
   ) => void;
@@ -109,7 +110,7 @@ export function createMinimap(
       bakeTerrainBase(map);
       frameSkip = 0;
     },
-    update(fogOfWar, unitPositions, camTarget, camDist) {
+    update(fogOfWar, unitPositions, enemyPositions, camTarget, camDist) {
       if (!currentMap) return;
       frameSkip++;
       if (frameSkip % 3 !== 1) return; // Smooth ~30–40 Hz minimap update with near-zero CPU cost
@@ -169,17 +170,24 @@ export function createMinimap(
         }
       }
 
-      // Draw Player Lumberjacks as bright cyan dots
-      ctx.fillStyle = '#5ce1ff';
+      // Draw visible enemies in red and the player's units as bright cyan dots
       ctx.strokeStyle = '#071420';
       ctx.lineWidth = 1.2;
-      for (const u of unitPositions) {
-        const [ux, uy] = worldToPx(u.x, u.z);
-        ctx.beginPath();
-        ctx.arc(ux, uy, 2.9, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.stroke();
-      }
+      const drawDots = (positions: THREE.Vector3[], color: string) => {
+        ctx.fillStyle = color;
+        for (const u of positions) {
+          const [ux, uy] = worldToPx(u.x, u.z);
+          ctx.beginPath();
+          ctx.arc(ux, uy, 2.9, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+        }
+      };
+      drawDots(
+        enemyPositions.filter((p) => !fogOfWar.isEnabled() || fogOfWar.getVisibilityAt(p.x, p.z).visible > 0.35),
+        '#ff5c5c'
+      );
+      drawDots(unitPositions, '#5ce1ff');
 
       // Draw current RTS camera viewport box
       const [cx, cy] = worldToPx(camTarget.x, camTarget.z);

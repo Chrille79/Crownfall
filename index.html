@@ -63,8 +63,8 @@
 
       <div id="victory-overlay" class="hidden">
         <div class="victory-card">
-          <div class="victory-icon">🏆</div>
-          <h2>SEGER!</h2>
+          <div class="victory-icon" id="victory-icon">🏆</div>
+          <h2 id="victory-title">SEGER!</h2>
           <p id="victory-text">Fiendens fäste har fallit i ruiner!</p>
           <div class="victory-actions">
             <button id="btn-victory-continue" class="cam-btn active">Fortsätt spela</button>
@@ -85,6 +85,14 @@
             <button data-map="twisted_meadows" class="cam-btn active">Twisted Meadows</button>
             <button data-map="demo_valley" class="cam-btn">Demo: Dal</button>
           </div>
+        </div>
+
+        <div class="hud-section">
+          <div class="hud-label">Motståndare</div>
+          <label class="toggle-row" title="Avstängd slutar fienden bygga, träna och anfalla">
+            <span>AI-spelare (Twisted Meadows)</span>
+            <input type="checkbox" id="toggle-ai" checked />
+          </label>
         </div>
 
         <div class="hud-section">
@@ -185,6 +193,7 @@
       </aside>
 
       <div id="placement-banner" class="hidden"></div>
+      <div id="alert-banner" class="hidden" role="alert"></div>
 
       <section id="command-card">
         <div class="cmd-tabs">
@@ -201,7 +210,7 @@
             <span class="cmd-title">⚔️ Kasern</span>
             <span class="cmd-cost">60🪵 30🪨</span>
           </button>
-          <button data-build="tower" class="cmd-btn" title="Ger stor aktiv Fog of War-sikt">
+          <button data-build="tower" class="cmd-btn" title="Skjuter på fiender och ger stor sikt">
             <span class="cmd-title">🏰 Vakttorn</span>
             <span class="cmd-cost">30🪵 40🪨</span>
           </button>

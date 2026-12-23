@@ -18,6 +18,7 @@ export interface FogOfWarSystem {
   resetStartVision: () => void;
   revealAllExplored: () => void;
   addStaticVisionSource: (src: VisionSource) => void;
+  removeStaticVisionAt: (x: number, z: number) => void;
   setDynamicVisionPositions: (positions: { x: number; z: number }[]) => void;
   getVisibilityAt: (x: number, z: number) => { explored: number; visible: number };
   getRawBuffers: () => { explored: Float32Array; visible: Float32Array; gridSize: number };
@@ -153,6 +154,10 @@ export function buildFogOfWarSystem(
     addStaticVisionSource(src: VisionSource) {
       staticSources.push(src);
       stampSources(false);
+    },
+    removeStaticVisionAt(x: number, z: number) {
+      const i = staticSources.findIndex((s) => Math.hypot(s.x - x, s.z - z) < 1);
+      if (i >= 0) staticSources.splice(i, 1);
     },
     setDynamicVisionPositions(positions: { x: number; z: number }[]) {
       dynamicPositions = positions;

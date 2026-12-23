@@ -1,8 +1,10 @@
 import * as THREE from 'three';
 import { AssetBank } from './assets';
+import type { EnemyBuilding, EnemyBuildingsManager } from './enemyBuildings';
 import type { FogOfWarSystem } from './fogOfWar';
 import { HEX_R, HEX_SCALE_XZ, hexToWorld } from './mapData';
 import type { AnimatedPart } from './propsAndBuildings';
+import type { UnitTeam } from './lumberjack';
 import type { WorldMapData } from './worldMap';
 
 export type BuildingKind = 'farm' | 'barracks' | 'tower' | 'lumbermill';
@@ -15,6 +17,7 @@ export interface BuildingBlueprint {
   scale: number;
   woodCost: number;
   stoneCost: number;
+  maxHp: number;
   buildTimeSec: number;
   visionRadius: number;
   foodBonus: number;
@@ -30,6 +33,7 @@ export const BUILDING_BLUEPRINTS: Record<BuildingKind, BuildingBlueprint> = {
     scale: 3.65,
     woodCost: 40,
     stoneCost: 0,
+    maxHp: 250,
     buildTimeSec: 4.0,
     visionRadius: 15,
     foodBonus: 6,
@@ -43,6 +47,7 @@ export const BUILDING_BLUEPRINTS: Record<BuildingKind, BuildingBlueprint> = {
     scale: 3.85,
     woodCost: 60,
     stoneCost: 30,
+    maxHp: 500,
     buildTimeSec: 5.5,
     visionRadius: 18,
     foodBonus: 0,
@@ -56,10 +61,11 @@ export const BUILDING_BLUEPRINTS: Record<BuildingKind, BuildingBlueprint> = {
     scale: 3.55,
     woodCost: 30,
     stoneCost: 40,
+    maxHp: 400,
     buildTimeSec: 4.5,
     visionRadius: 26,
     foodBonus: 0,
-    desc: 'Stor FoW-sikt',
+    desc: 'Skjuter fiender, stor sikt',
   },
   lumbermill: {
     kind: 'lumbermill',
@@ -69,6 +75,7 @@ export const BUILDING_BLUEPRINTS: Record<BuildingKind, BuildingBlueprint> = {
     scale: 3.65,
     woodCost: 50,
     stoneCost: 0,
+    maxHp: 280,
     buildTimeSec: 4.2,
     visionRadius: 15,
     foodBonus: 0,
@@ -86,6 +93,9 @@ export interface ConstructionSite {
   z: number;
   progress: number; // 0..1
   completed: boolean;
+  destroyed: boolean;
+  building: EnemyBuilding; // Hit points & combat state
+  root: THREE.Group;
   scaffoldingMesh: THREE.Object3D;
   buildingMesh: THREE.Object3D;
   ringMesh: THREE.Mesh;
@@ -99,6 +109,11 @@ export interface ConstructionSystem {
   cancelPlacement: () => void;
   updateGhostAtWorld: (wx: number, wz: number, fogOfWar: FogOfWarSystem) => boolean;
   confirmPlacement: () => ConstructionSite | null;
+  /** Placement without the ghost UI, for the AI player. */
+  canPlaceAt: (q: number, r: number) => boolean;
+  placeAt: (kind: BuildingKind, q: number, r: number) => ConstructionSite | null;
+  /** Call when a building has been destroyed; ignores buildings that aren't from this system. */
+  handleDestroyed: (b: EnemyBuilding) => void;
   advanceConstruction: (site: ConstructionSite, workDt: number) => boolean;
   findNearestIncompleteSite: (fromX: number, fromZ: number) => ConstructionSite | null;
   hasCompletedBarracks: () => boolean;
@@ -106,19 +121,24 @@ export interface ConstructionSystem {
   getExtraLumberDropoffs: () => THREE.Vector3[];
   getSites: () => readonly ConstructionSite[];
   hitTestCompletedBuilding: (wx: number, wz: number) => BuildingKind | null;
-  update: (dt: number) => void;
+  update: (dt: number, fowQuery?: (x: number, z: number) => { explored: number; visible: number }) => void;
 }
 
 export function createConstructionSystem(
+  team: UnitTeam,
   bank: AssetBank,
   map: WorldMapData,
+  buildings: EnemyBuildingsManager,
   animatedParts: AnimatedPart[],
   isObstructed: (x: number, z: number) => boolean,
   isReachable: (x: number, z: number) => boolean,
   onCompleted: (site: ConstructionSite, bp: BuildingBlueprint) => void
 ): ConstructionSystem {
   const group = new THREE.Group();
-  group.name = `PlayerBuildings_${map.id}`;
+  group.name = `${team}_Buildings_${map.id}`;
+
+  const assetFor = (bp: BuildingBlueprint) =>
+    team === 'blue' ? bp.asset : bp.asset.replace('/blue/', '/red/').replace('_blue.', '_red.');
 
   const sites: ConstructionSite[] = [];
   const occupiedHexKeys = new Set<string>();
@@ -193,7 +213,7 @@ export function createConstructionSystem(
     });
   };
 
-  const canBuildOnHex = (q: number, r: number, fogOfWar: FogOfWarSystem): boolean => {
+  const canBuildOnHex = (q: number, r: number, fogOfWar?: FogOfWarSystem): boolean => {
     const cell = map.getHexCell(q, r);
     if (!cell) return false;
     if (cell.biome !== 'grass' && cell.biome !== 'earth_hill') return false;
@@ -202,7 +222,7 @@ export function createConstructionSystem(
     if (occupiedHexKeys.has(key)) return false;
 
     // Must be inside explored territory
-    if (fogOfWar.isEnabled() && fogOfWar.getVisibilityAt(cell.cx, cell.cz).explored < 0.35) {
+    if (fogOfWar?.isEnabled() && fogOfWar.getVisibilityAt(cell.cx, cell.cz).explored < 0.35) {
       return false;
     }
 
@@ -214,6 +234,77 @@ export function createConstructionSystem(
       if (Math.hypot(cell.cx - s.x, cell.cz - s.z) < 5.5) return false;
     }
     return !isObstructed(cell.cx, cell.cz) && isReachable(cell.cx, cell.cz);
+  };
+
+  const placeSite = (
+    kind: BuildingKind,
+    { q, r, x, y, z }: { q: number; r: number; x: number; y: number; z: number }
+  ): ConstructionSite => {
+    const bp = BUILDING_BLUEPRINTS[kind];
+    occupiedHexKeys.add(`${q},${r}`);
+
+    // The enemy's buildings stay hidden until the player has seen them
+    const root = new THREE.Group();
+    root.visible = team === 'blue';
+    group.add(root);
+
+    const scaffoldingMesh = bank.clone('buildings/neutral/building_scaffolding.gltf');
+    scaffoldingMesh.position.set(x, y - 0.08, z);
+    scaffoldingMesh.scale.setScalar(HEX_SCALE_XZ * 0.92);
+    root.add(scaffoldingMesh);
+
+    const buildingMesh = bank.clone(assetFor(bp));
+    buildingMesh.position.set(x, y - 3.6, z); // Rises smoothly out of ground as workers hammer!
+    buildingMesh.rotation.y = 0.55;
+    buildingMesh.scale.setScalar(bp.scale * 0.35);
+    root.add(buildingMesh);
+
+    const siteRing = new THREE.Mesh(
+      new THREE.RingGeometry(2.2, 2.55, 6),
+      new THREE.MeshBasicMaterial({
+        color: new THREE.Color(team === 'blue' ? '#facc15' : '#ef4444'),
+        transparent: true,
+        opacity: 0.72,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+        toneMapped: false,
+      })
+    );
+    siteRing.rotation.x = -Math.PI / 2;
+    siteRing.rotation.z = Math.PI / 6;
+    siteRing.position.set(x, y + 0.1, z);
+    root.add(siteRing);
+
+    const site: ConstructionSite = {
+      id: nextSiteId++,
+      kind,
+      q,
+      r,
+      x,
+      y,
+      z,
+      progress: 0,
+      completed: false,
+      destroyed: false,
+      building: buildings.registerBuilding({
+        team,
+        name: team === 'blue' ? bp.name : `Fiendens ${bp.name}`,
+        x,
+        y,
+        z,
+        radius: 2.4,
+        scale: bp.scale,
+        maxHp: bp.maxHp,
+        hidden: team !== 'blue',
+        mesh: buildingMesh,
+      }),
+      root,
+      scaffoldingMesh,
+      buildingMesh,
+      ringMesh: siteRing,
+    };
+    sites.push(site);
+    return site;
   };
 
   return {
@@ -228,7 +319,7 @@ export function createConstructionSystem(
       clearGhost();
       placingKind = kind;
       const bp = BUILDING_BLUEPRINTS[kind];
-      ghostRoot = bank.clone(bp.asset);
+      ghostRoot = bank.clone(assetFor(bp));
       ghostRoot.scale.setScalar(bp.scale);
       ghostRoot.rotation.y = 0.55;
       ghostRoot.visible = false;
@@ -263,59 +354,26 @@ export function createConstructionSystem(
     },
     confirmPlacement() {
       if (!placingKind || !ghostValid || !ghostHex) return null;
-      const kind = placingKind;
-      const bp = BUILDING_BLUEPRINTS[kind];
-      const { q, r, x, y, z } = ghostHex;
-
-      occupiedHexKeys.add(`${q},${r}`);
-
-      const scaffoldingMesh = bank.clone('buildings/neutral/building_scaffolding.gltf');
-      scaffoldingMesh.position.set(x, y - 0.08, z);
-      scaffoldingMesh.scale.setScalar(HEX_SCALE_XZ * 0.92);
-      group.add(scaffoldingMesh);
-
-      const buildingMesh = bank.clone(bp.asset);
-      buildingMesh.position.set(x, y - 3.6, z); // Rises smoothly out of ground as workers hammer!
-      buildingMesh.rotation.y = 0.55;
-      buildingMesh.scale.setScalar(bp.scale * 0.35);
-      group.add(buildingMesh);
-
-      const siteRing = new THREE.Mesh(
-        new THREE.RingGeometry(2.2, 2.55, 6),
-        new THREE.MeshBasicMaterial({
-          color: new THREE.Color('#facc15'),
-          transparent: true,
-          opacity: 0.72,
-          side: THREE.DoubleSide,
-          depthWrite: false,
-          toneMapped: false,
-        })
-      );
-      siteRing.rotation.x = -Math.PI / 2;
-      siteRing.rotation.z = Math.PI / 6;
-      siteRing.position.set(x, y + 0.1, z);
-      group.add(siteRing);
-
-      const site: ConstructionSite = {
-        id: nextSiteId++,
-        kind,
-        q,
-        r,
-        x,
-        y,
-        z,
-        progress: 0,
-        completed: false,
-        scaffoldingMesh,
-        buildingMesh,
-        ringMesh: siteRing,
-      };
-      sites.push(site);
+      const site = placeSite(placingKind, ghostHex);
       clearGhost();
       return site;
     },
+    canPlaceAt(q, r) {
+      return canBuildOnHex(q, r);
+    },
+    placeAt(kind, q, r) {
+      const cell = map.getHexCell(q, r);
+      if (!cell || !canBuildOnHex(q, r)) return null;
+      return placeSite(kind, { q, r, x: cell.cx, y: cell.height, z: cell.cz });
+    },
+    handleDestroyed(b) {
+      const site = sites.find((s) => s.building === b);
+      if (!site || site.destroyed) return;
+      site.destroyed = true;
+      site.root.remove(site.scaffoldingMesh, site.ringMesh);
+    },
     advanceConstruction(site, workDt) {
-      if (site.completed) return true;
+      if (site.completed || site.destroyed) return true;
       const bp = BUILDING_BLUEPRINTS[site.kind];
       site.progress = Math.min(1, site.progress + workDt / bp.buildTimeSec);
 
@@ -328,12 +386,13 @@ export function createConstructionSystem(
         site.completed = true;
         site.buildingMesh.position.y = site.y - 0.14;
         site.buildingMesh.scale.setScalar(bp.scale);
-        group.remove(site.scaffoldingMesh);
-        group.remove(site.ringMesh);
+        site.root.remove(site.scaffoldingMesh, site.ringMesh);
+        site.building.foodBonus = bp.foodBonus;
+        site.building.isTower = site.kind === 'tower';
 
         // Special per-building completion touches!
         if (site.kind === 'farm') {
-          const fan = site.buildingMesh.getObjectByName('building_windmill_top_fan_blue');
+          const fan = site.buildingMesh.getObjectByName(`building_windmill_top_fan_${team}`);
           if (fan) animatedParts.push({ mesh: fan, axis: 'z', speed: 1.5 });
           // Auto-plant up to 2 hex-snapped golden wheat fields on adjacent open grass hexes!
           const cell = map.getHexCell(site.q, site.r);
@@ -350,7 +409,7 @@ export function createConstructionSystem(
               grain.position.set(gp.x, nb.height - 0.02, gp.z);
               grain.rotation.y = (planted * Math.PI) / 3;
               grain.scale.setScalar(HEX_SCALE_XZ);
-              group.add(grain);
+              site.root.add(grain);
               planted++;
             }
           }
@@ -365,7 +424,7 @@ export function createConstructionSystem(
       let best: ConstructionSite | null = null;
       let bestDistSq = Infinity;
       for (const s of sites) {
-        if (s.completed) continue;
+        if (s.completed || s.destroyed) continue;
         const dx = s.x - fromX;
         const dz = s.z - fromZ;
         const dSq = dx * dx + dz * dz;
@@ -377,12 +436,12 @@ export function createConstructionSystem(
       return best;
     },
     hasCompletedBarracks() {
-      return sites.some((s) => s.completed && s.kind === 'barracks');
+      return sites.some((s) => s.completed && !s.destroyed && s.kind === 'barracks');
     },
     getBarracksSpawnPoint() {
       for (let i = sites.length - 1; i >= 0; i--) {
         const s = sites[i];
-        if (s.completed && s.kind === 'barracks') {
+        if (s.completed && !s.destroyed && s.kind === 'barracks') {
           return new THREE.Vector3(s.x + 3.8, s.y, s.z + 3.2);
         }
       }
@@ -390,7 +449,7 @@ export function createConstructionSystem(
     },
     getExtraLumberDropoffs() {
       return sites
-        .filter((s) => s.completed && s.kind === 'lumbermill')
+        .filter((s) => s.completed && !s.destroyed && s.kind === 'lumbermill')
         .map((s) => new THREE.Vector3(s.x + 2.5, s.y, s.z + 2.5));
     },
     getSites() {
@@ -398,15 +457,19 @@ export function createConstructionSystem(
     },
     hitTestCompletedBuilding(wx, wz) {
       for (const s of sites) {
-        if (!s.completed) continue;
+        if (!s.completed || s.destroyed) continue;
         if (Math.hypot(s.x - wx, s.z - wz) < 4.2) return s.kind;
       }
       return null;
     },
-    update(_dt) {
+    update(_dt, fowQuery) {
       // Gentle pulse on active construction site rings
       const t = performance.now() * 0.004;
       for (const s of sites) {
+        if (!s.root.visible && (!fowQuery || fowQuery(s.x, s.z).visible > 0.35)) {
+          s.root.visible = true;
+          s.building.hidden = false;
+        }
         if (!s.completed) {
           s.ringMesh.scale.setScalar(1.0 + Math.sin(t + s.id) * 0.04);
         }

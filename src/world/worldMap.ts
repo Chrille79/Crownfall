@@ -76,7 +76,8 @@ export interface WorldMapData {
   defaultCameraId: string;
   staticVisionSources: MapVisionSource[];
   workerSpawns: WorkerSpawn[];
-  enemyUnitSpawns: EnemyUnitSpawn[];
+  enemyUnitSpawns: EnemyUnitSpawn[]; // Garrison: guards its post and is never commanded by the AI player
+  enemyWorkerSpawns: WorkerSpawn[]; // Empty on maps without an AI player
   minimapLandmarks: MinimapLandmark[];
   shadowExtent: number;
   maxCameraDist: number;
@@ -416,6 +417,7 @@ export function getDemoValleyMap(): WorldMapData {
       { x: 26.5, z: 12.0, yaw: -2.4, unitType: 'archer' },
       { x: 24.0, z: 18.5, yaw: -2.1, unitType: 'knight' },
     ],
+    enemyWorkerSpawns: [],
     minimapLandmarks: [
       { x: CITADEL_CENTER.x, z: CITADEL_CENTER.z, color: '#38bdf8', size: 7, shape: 'square' },
       { x: 25, z: 16, color: '#f87171', size: 6, shape: 'square', requiresExplored: true },
