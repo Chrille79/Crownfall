@@ -17,8 +17,6 @@ import {
   getTerrainNormal,
 } from './mapData';
 
-export type MapId = 'twisted_meadows' | 'demo_valley';
-
 export interface MapCameraPreset {
   id: string;
   label: string;
@@ -61,7 +59,7 @@ export interface EnemyUnitSpawn {
 }
 
 export interface WorldMapData {
-  id: MapId;
+  id: string;
   name: string;
   subtitle: string;
   mapSize: number;

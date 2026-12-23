@@ -7,6 +7,7 @@ import { ao } from 'three/examples/jsm/tsl/display/GTAONode.js';
 
 import { soundManager } from './audio/soundManager';
 import { createRTSCamera } from './controls/rtsCamera';
+import { type MapEntry, MAPS } from './maps';
 import { createMinimap } from './ui/minimap';
 import { createPerfBar } from './ui/perfBar';
 import { type AiPlayer, createAiPlayer } from './world/aiPlayer';
@@ -26,16 +27,11 @@ import { KAYKIT_TERRAIN_ASSETS, buildKayKitHexTerrain } from './world/kaykitHexT
 import {
   AnimatedPart,
   REQUIRED_ASSETS,
-  buildWorldPropsAndBuildings,
 } from './world/propsAndBuildings';
+import { MAP_FILE_ASSETS } from './world/mapProps';
 import { TerrainResult, buildTerrain } from './world/terrain';
 import { SharedWorldUniforms, createSharedWorldUniforms } from './world/tslShaders';
 import { InteractiveTreeManager } from './world/treeManager';
-import {
-  TWISTED_MEADOWS_EXTRA_ASSETS,
-  buildTwistedMeadowsProps,
-  getTwistedMeadowsMap,
-} from './world/twistedMeadowsMap';
 import {
   ResourceKind,
   STARTING_RESOURCES,
@@ -48,9 +44,12 @@ import {
 } from './world/units/types';
 import { buildUnitSystem } from './world/units/unitSystem';
 import { KAYKIT_WATER_ASSETS, WaterSystem, buildWaterSystem } from './world/water';
-import { HexNavigation, MapId, WorldMapData, createHexNavigation, getDemoValleyMap } from './world/worldMap';
+import { HexNavigation, WorldMapData, createHexNavigation } from './world/worldMap';
+
+const START_MAP_ID = 'twisted_meadows';
 
 interface ActiveMapRuntime {
+  entry: MapEntry;
   map: WorldMapData;
   nav: HexNavigation;
   root: THREE.Group;
@@ -262,11 +261,12 @@ async function bootstrap() {
   const assetBank = createAssetBank(sharedUniforms);
   const allAssets = [
     ...REQUIRED_ASSETS,
-    ...TWISTED_MEADOWS_EXTRA_ASSETS,
+    ...MAP_FILE_ASSETS,
+    ...MAPS.flatMap((m) => m.models),
     ...KAYKIT_TERRAIN_ASSETS,
     ...KAYKIT_WATER_ASSETS,
   ];
-  await assetBank.loadAll(allAssets, (loaded, total) => {
+  await assetBank.loadAll([...new Set(allAssets)], (loaded, total) => {
     const pct = Math.round((loaded / total) * 100);
     loadingFill.style.width = `${pct}%`;
     loadingStatus.textContent = `Laddar KayKit-modeller (${loaded}/${total})…`;
@@ -309,8 +309,8 @@ async function bootstrap() {
     }
   };
 
-  const loadMap = async (mapId: MapId) => {
-    const map: WorldMapData = mapId === 'twisted_meadows' ? getTwistedMeadowsMap() : getDemoValleyMap();
+  const loadMap = async (entry: MapEntry) => {
+    const map = entry.load();
 
     // Dispose previous map cleanly
     if (activeRuntime) {
@@ -336,10 +336,7 @@ async function bootstrap() {
     const kaykitTerrain = buildKayKitHexTerrain(assetBank, sharedUniforms, map);
     root.add(kaykitTerrain);
 
-    const worldProps =
-      map.id === 'twisted_meadows'
-        ? buildTwistedMeadowsProps(assetBank, map, sharedUniforms)
-        : buildWorldPropsAndBuildings(assetBank, sharedUniforms);
+    const worldProps = entry.buildProps(assetBank, map, sharedUniforms);
     root.add(worldProps.group);
 
     const fogOfWar = buildFogOfWarSystem(map, sharedUniforms.fowTexture);
@@ -503,6 +500,7 @@ async function bootstrap() {
     scene.add(root);
 
     activeRuntime = {
+      entry,
       map,
       nav,
       root,
@@ -534,8 +532,9 @@ async function bootstrap() {
     minimapLabelEl.textContent = `${map.name} · ${map.mapSize}×${map.mapSize} m`;
   };
 
-  loadingStatus.textContent = 'Bygger Twisted Meadows (220×220 m) & 3 skogshuggare…';
-  await loadMap('twisted_meadows');
+  const startMap = MAPS.find((m) => m.id === START_MAP_ID) ?? MAPS[0];
+  loadingStatus.textContent = `Bygger ${startMap.label}…`;
+  await loadMap(startMap);
 
   // 5. Node-Based WebGPU Post-Processing Pipeline: Scene Pass -> Half-Res GTAO -> Subtle Bloom
   const postProcessing = new THREE.PostProcessing(renderer);
@@ -586,15 +585,18 @@ async function bootstrap() {
   };
   rebuildPostOutput();
 
-  const mapButtons = document.querySelectorAll<HTMLButtonElement>('#map-buttons .cam-btn');
-  mapButtons.forEach((btn) => {
+  const mapButtonsWrap = document.getElementById('map-buttons')!;
+  for (const entry of MAPS) {
+    const btn = document.createElement('button');
+    btn.className = `cam-btn${entry === startMap ? ' active' : ''}`;
+    btn.textContent = entry.label;
     btn.addEventListener('click', () => {
-      const targetId = btn.dataset.map as MapId;
-      if (activeRuntime?.map.id === targetId) return;
-      mapButtons.forEach((b) => b.classList.toggle('active', b === btn));
-      void loadMap(targetId);
+      if (activeRuntime?.entry === entry) return;
+      mapButtonsWrap.querySelectorAll('.cam-btn').forEach((b) => b.classList.toggle('active', b === btn));
+      void loadMap(entry);
     });
-  });
+    mapButtonsWrap.appendChild(btn);
+  }
 
   const todButtons = document.querySelectorAll<HTMLButtonElement>('#tod-buttons .tod-btn');
   todButtons.forEach((btn) => {
@@ -778,7 +780,7 @@ async function bootstrap() {
   });
   document.getElementById('btn-victory-restart')?.addEventListener('click', () => {
     victoryOverlayEl.classList.add('hidden');
-    if (activeRuntime) void loadMap(activeRuntime.map.id);
+    if (activeRuntime) void loadMap(activeRuntime.entry);
   });
 
   // Left-drag Green RTS Selection Box + Click to select / command / place buildings!
