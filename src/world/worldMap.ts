@@ -18,6 +18,24 @@ import {
 } from './mapData';
 import type { UnitTeam } from './teams';
 
+export interface DayCyclePhases {
+  morning: number;
+  day: number;
+  sunset: number;
+  night: number;
+}
+
+export interface DayCycleConfig {
+  /** Full 24h cycle duration in real seconds (default 480 = 8 min; 0 = static locked time). */
+  durationSeconds?: number;
+  /** Starting in-game hour in 0..24 (default 9.0 = bright morning/day). */
+  startHour?: number;
+  /** Lock map to a single preset (e.g. 'night' for a pure night map). */
+  fixedPreset?: 'morning' | 'day' | 'sunset' | 'night';
+  /** Relative phase weights (normalized automatically; default morning 0.15, day 0.45, sunset 0.15, night 0.25). */
+  phases?: Partial<DayCyclePhases>;
+}
+
 export interface MapCameraPreset {
   id: string;
   label: string;
@@ -84,6 +102,7 @@ export interface WorldMapData {
   minimapLandmarks: MinimapLandmark[];
   shadowExtent: number;
   maxCameraDist: number;
+  dayCycle?: DayCycleConfig;
 }
 
 // Lookup helper shared by all hex maps

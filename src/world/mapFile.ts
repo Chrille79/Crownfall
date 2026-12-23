@@ -4,6 +4,7 @@ import { HEX_NEIGHBOR_DIRS, HEX_R, HexBiome, HexCell, LEVEL_TO_METERS, SQRT3, he
 import { PLAYER_TEAM, TEAMS, TEAM_INFO, type UnitTeam } from './teams';
 import {
   GarrisonSpawn,
+  DayCycleConfig,
   InitialWorkerRole,
   MapCameraPreset,
   MapVisionSource,
@@ -68,6 +69,8 @@ export interface MapFile {
   torches: { x: number; z: number; light?: boolean; campfire?: boolean }[];
   /** Circles kept free from grass and pebbles: [x, z, radius] */
   clearings: [number, number, number][];
+  /** Optional per-map day/night cycle settings (duration, starting hour, phase weights, or fixed night/sunset map). */
+  dayCycle?: DayCycleConfig;
 }
 
 export const GROUND_CODES: Record<string, HexBiome> = {
@@ -312,5 +315,6 @@ export function createMapFromFile(file: MapFile): WorldMapData {
     minimapLandmarks,
     shadowExtent: Math.round(file.size * 0.58),
     maxCameraDist: Math.round(file.size * 0.66),
+    dayCycle: file.dayCycle,
   };
 }

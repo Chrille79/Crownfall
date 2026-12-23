@@ -203,6 +203,15 @@ body,
   font-size: 13px;
 }
 
+.clock-pill {
+  font-variant-numeric: tabular-nums;
+}
+
+#clock-time {
+  color: #fde68a;
+  min-width: 38px;
+}
+
 .res-sep {
   width: 1px;
   height: 16px;
