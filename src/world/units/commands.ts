@@ -23,6 +23,7 @@ export function createUnitCommands(
     assignUnitToGold,
     assignUnitToStone,
     assignUnitToTree,
+    canReachTree,
     sendUnitToDeliver,
   }: UnitGathering
 ) {
@@ -178,10 +179,28 @@ export function createUnitCommands(
             continue;
           }
           u.carryingKind = null;
+          const canReach = (cand: { state: string } & Parameters<typeof canReachTree>[1]) => canReachTree(u, cand);
           const t =
-            i === 0
+            i === 0 && canReachTree(u, clickedTree)
               ? clickedTree
-              : treeManager.findNearestStandingTree(clickedTree.x, clickedTree.z, u.id, 6.0, clickedTree.y, false) ??
+              : treeManager.findNearestStandingTree(
+                  clickedTree.x,
+                  clickedTree.z,
+                  u.id,
+                  6.0,
+                  clickedTree.y,
+                  false,
+                  canReach
+                ) ??
+                treeManager.findNearestStandingTree(
+                  clickedTree.x,
+                  clickedTree.z,
+                  u.id,
+                  6.0,
+                  clickedTree.y,
+                  true,
+                  canReach
+                ) ??
                 clickedTree;
           if (!assignUnitToTree(u, t)) orderMove(u, t.x, t.z);
         }

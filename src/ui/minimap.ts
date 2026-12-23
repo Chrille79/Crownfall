@@ -1,9 +1,11 @@
 import * as THREE from 'three';
+import type { HexCell } from '../world/mapData';
 import type { FogOfWarSystem } from '../world/fogOfWar';
-import type { WorldMapData } from '../world/worldMap';
+import { FOREST_BLOCK_TREE_COUNT, type WorldMapData } from '../world/worldMap';
 
 export interface MinimapController {
-  setMap: (map: WorldMapData) => void;
+  setMap: (map: WorldMapData, getTreeCountForCell?: (cell: HexCell) => number) => void;
+  refreshTerrain: () => void;
   update: (
     fogOfWar: FogOfWarSystem,
     unitPositions: THREE.Vector3[],
@@ -47,6 +49,7 @@ export function createMinimap(
   const fowImg = fowCtx.createImageData(64, 64);
 
   let currentMap: WorldMapData | null = null;
+  let treeCountFn: ((cell: HexCell) => number) | null = null;
   let dragging = false;
 
   const worldToPx = (wx: number, wz: number): [number, number] => {
@@ -88,7 +91,13 @@ export function createMinimap(
     const hexPxR = Math.max(2.2, (2.6 / map.mapSize) * SIZE * 1.15);
     for (const cell of map.hexCells) {
       const [px, py] = worldToPx(cell.cx, cell.cz);
-      baseCtx.fillStyle = BIOME_MINIMAP_COLOR[cell.biome] ?? '#3b8430';
+      let fill = BIOME_MINIMAP_COLOR[cell.biome] ?? '#3b8430';
+      if (cell.biome === 'grass' && treeCountFn) {
+        const tc = treeCountFn(cell);
+        if (tc >= FOREST_BLOCK_TREE_COUNT) fill = '#1d4f1f';
+        else if (tc > 0) fill = '#2b6b28';
+      }
+      baseCtx.fillStyle = fill;
       baseCtx.beginPath();
       for (let i = 0; i < 6; i++) {
         const a = (Math.PI / 180) * (60 * i + 30);
@@ -105,10 +114,14 @@ export function createMinimap(
   let frameSkip = 0;
 
   return {
-    setMap(map: WorldMapData) {
+    setMap(map: WorldMapData, getTreeCountForCell?: (cell: HexCell) => number) {
       currentMap = map;
+      treeCountFn = getTreeCountForCell ?? null;
       bakeTerrainBase(map);
       frameSkip = 0;
+    },
+    refreshTerrain() {
+      if (currentMap) bakeTerrainBase(currentMap);
     },
     update(fogOfWar, unitPositions, enemyPositions, camTarget, camDist) {
       if (!currentMap) return;

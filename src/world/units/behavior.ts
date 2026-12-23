@@ -1,4 +1,5 @@
 import { WATER_Y } from '../mapData';
+import { FOREST_BLOCK_TREE_COUNT } from '../worldMap';
 import type { UnitCombat } from './combat';
 import type { UnitGathering } from './gathering';
 import type { UnitMovement } from './movement';
@@ -14,7 +15,7 @@ export function createUnitBehavior(
   { assignUnitAttackUnit, fightBuilding, fightUnit, findFoeToEngage, lookForFight }: UnitCombat,
   { pickUpLog, repickStandPoint, work }: UnitGathering
 ) {
-  const { getUnitRadius, map } = world;
+  const { getUnitRadius, map, nav } = world;
 
   /** Walks towards the current destination. Returns false once the unit has arrived. */
   const travel = (u: GameUnit, dt: number): boolean => {
@@ -40,8 +41,9 @@ export function createUnitBehavior(
           Math.hypot(u.targetStone.x - u.pos.x, u.targetStone.z - u.pos.z) <= 1.35 + unitRadNow + 0.95;
       } else if (u.task === 'to_tree' && u.targetTree) {
         arriveDist = 0.95;
+        const denseEdgeBonus = nav.getTreeCountAt(u.targetTree.x, u.targetTree.z) >= FOREST_BLOCK_TREE_COUNT ? 0.55 : 0;
         withinWorkReach =
-          Math.hypot(u.targetTree.x - u.pos.x, u.targetTree.z - u.pos.z) <= 0.72 + unitRadNow + 0.85;
+          Math.hypot(u.targetTree.x - u.pos.x, u.targetTree.z - u.pos.z) <= 0.72 + unitRadNow + 0.85 + denseEdgeBonus;
       } else if (u.task === 'to_build' && u.targetSite) {
         arriveDist = 1.2;
         withinWorkReach =

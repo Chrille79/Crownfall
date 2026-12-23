@@ -1029,89 +1029,213 @@ export function buildTwistedMeadowsProps(
     }
   }
 
-  // Symmetric forest groves: rich timberlines right behind every base + around flanks & ridges!
-  const halfGroves: { x: number; z: number; radius: number; count: number; pineBias: number }[] = [
-    // SW Blue Base harvestable timberline (lush dense forest right beside the Blue Brädgård!)
-    { x: -58, z: 88, radius: 13, count: 48, pineBias: 0.45 },
-    { x: -78, z: 89, radius: 13, count: 44, pineBias: 0.55 },
-    { x: -91, z: 78, radius: 12, count: 36, pineBias: 0.55 },
-    { x: -95, z: 34, radius: 14, count: 38, pineBias: 0.60 },
-    // NW Expansion timberline
-    { x: -93, z: -48, radius: 13, count: 36, pineBias: 0.65 },
-    { x: -56, z: -92, radius: 14, count: 40, pineBias: 0.55 },
-    // Outer N/S/W meadow pockets & flanks
-    { x: -24, z: 93, radius: 15, count: 42, pineBias: 0.50 },
-    { x: -16, z: -91, radius: 14, count: 36, pineBias: 0.55 },
-    { x: -42, z: 2, radius: 11, count: 24, pineBias: 0.45 },
-    // Wooded flanks hugging the central ridges
-    { x: -37, z: -34, radius: 11, count: 26, pineBias: 0.60 },
-    { x: -36, z: 37, radius: 11, count: 26, pineBias: 0.50 },
+  // ============================================================================
+  // WARCRAFT III SKIRMISH FOREST BELTS (180° Symmetric, Hex-Driven Dense + Fringe)
+  // ============================================================================
+  // Dense forest hexes get 4 trees (~1.65 m apart) -> airtight impassable A* wall until chopped down to <=2!
+  // Neighboring fringe hexes get 1-2 trees -> passable at 90%/80% speed with physical trunk hitboxes!
+  interface ForestBelt {
+    ax: number;
+    az: number;
+    bx: number;
+    bz: number;
+    radius: number;
+    pineBias: number;
+  }
+
+  const halfDenseBelts: ForestBelt[] = [
+    // 1. SW Blue Base backing timberlines (thick lumber wall right behind Brädgård & west corner)
+    { ax: -86, az: 90, bx: -34, bz: 90, radius: 9.5, pineBias: 0.50 },
+    { ax: -95, az: 80, bx: -96, bz: 30, radius: 9.0, pineBias: 0.58 },
+    // 2. Choppable flank barrier north of Blue Quarry toward West Pond
+    { ax: -84, az: 30, bx: -72, bz: 23, radius: 6.5, pineBias: 0.55 },
+    // 3. West-Center forest wall separating West Lane (x=-60) from Center Diagonal (choppable backdoor!)
+    { ax: -50, az: 22, bx: -49, bz: -18, radius: 6.8, pineBias: 0.52 },
+    // 4. NW Expansion outer timberlines & pond flank woods
+    { ax: -95, az: -26, bx: -94, bz: -60, radius: 9.5, pineBias: 0.65 },
+    { ax: -62, az: -92, bx: -14, bz: -91, radius: 9.5, pineBias: 0.56 },
+    { ax: -76, az: -20, bx: -72, bz: -30, radius: 6.5, pineBias: 0.62 },
+    // 5. South-Center forest wall framing South Road (z=68) with choppable shortcuts into Center!
+    { ax: -34, az: 52, bx: 6, bz: 52, radius: 7.2, pineBias: 0.48 },
+    { ax: -18, az: 88, bx: 30, bz: 88, radius: 9.0, pineBias: 0.52 },
+    // 6. Wooded bluffs hugging the central cliff ridges
+    { ax: -35, az: -35, bx: -24, bz: -28, radius: 7.5, pineBias: 0.62 },
+    { ax: -35, az: 35, bx: -22, bz: 42, radius: 7.2, pineBias: 0.50 },
+    { ax: -34, az: -6, bx: -36, bz: 8, radius: 6.2, pineBias: 0.50 },
   ];
 
-  // Mirror every grove 180° for perfect fair 1v1 timber balance!
-  const allGroves = [
-    ...halfGroves,
-    ...halfGroves.map((g) => ({ ...g, x: -g.x, z: -g.z })),
+  // Mirror every forest belt 180° for exact fair 1v1 Warcraft geometry!
+  const allDenseBelts: ForestBelt[] = [
+    ...halfDenseBelts,
+    ...halfDenseBelts.map((b) => ({
+      ax: -b.ax,
+      az: -b.az,
+      bx: -b.bx,
+      bz: -b.bz,
+      radius: b.radius,
+      pineBias: b.pineBias,
+    })),
   ];
 
-  for (const grove of allGroves) {
-    let placed = 0;
-    let attempts = 0;
-    while (placed < grove.count && attempts < grove.count * 7) {
-      attempts++;
-      const ang = rng() * Math.PI * 2;
-      const rad = Math.sqrt(rng()) * grove.radius;
-      const tx = grove.x + Math.cos(ang) * rad;
-      const tz = grove.z + Math.sin(ang) * rad;
+  // Light 1-2 tree meadow copses in open flanks (passable at 80-90% speed)
+  const halfLightCopses: { x: number; z: number; radius: number; pineBias: number }[] = [
+    { x: -20, z: 20, radius: 5.5, pineBias: 0.45 },
+    { x: -20, z: -18, radius: 5.5, pineBias: 0.55 },
+    { x: -42, z: -56, radius: 5.5, pineBias: 0.50 },
+  ];
+  const allLightCopses = [
+    ...halfLightCopses,
+    ...halfLightCopses.map((c) => ({ ...c, x: -c.x, z: -c.z })),
+  ];
 
-      if (Math.abs(tx) > TM_HALF_MAP - 6 || Math.abs(tz) > TM_HALF_MAP - 6) continue;
-      if (!isClear(tx, tz, 1.5)) continue;
-      if (isOnAnyRoad(tx, tz, 4.4)) continue;
+  const isEligibleForestHex = (cell: HexCell): boolean => {
+    if (cell.biome !== 'grass' || cell.level > 1.05) return false;
+    if (Math.abs(cell.cx) > TM_HALF_MAP - 5.5 || Math.abs(cell.cz) > TM_HALF_MAP - 5.5) return false;
+    if (!isClear(cell.cx, cell.cz, 2.2)) return false;
+    if (isOnAnyRoad(cell.cx, cell.cz, 4.9)) return false;
+    // Keep generous buildable clearings right around Blue & Red main Keeps (still allow lumber line south/north of Brädgård!)
+    if (Math.hypot(cell.cx - TM_BLUE_BASE.x, cell.cz - (TM_BLUE_BASE.z - 5)) < 17.5) return false;
+    if (Math.hypot(cell.cx - TM_RED_BASE.x, cell.cz - (TM_RED_BASE.z + 5)) < 17.5) return false;
+    // Keep NW/SE expansion clearings open for bases & mines
+    if (Math.hypot(cell.cx - TM_NW_EXP.x, cell.cz - TM_NW_EXP.z) < 16.5) return false;
+    if (Math.hypot(cell.cx - TM_SE_EXP.x, cell.cz - TM_SE_EXP.z) < 16.5) return false;
+    for (const pond of TM_PONDS) {
+      if (Math.hypot(cell.cx - pond.x, cell.cz - pond.z) < pond.radius + 3.0) return false;
+    }
+    return true;
+  };
 
-      // Never plant trees in the ocean, ponds, or on sandy coastal beach tiles!
-      const qf = ((Math.sqrt(3) / 3) * tx - (1 / 3) * tz) / HEX_R;
-      const rf = ((2 / 3) * tz) / HEX_R;
-      const sf = -qf - rf;
-      let tq = Math.round(qf);
-      let tr = Math.round(rf);
-      const ts = Math.round(sf);
-      const tdq = Math.abs(tq - qf);
-      const tdr = Math.abs(tr - rf);
-      const tds = Math.abs(ts - sf);
-      if (tdq > tdr && tdq > tds) tq = -tr - ts;
-      else if (tdr > tds) tr = -tq - ts;
-      const treeCell = map.getHexCell(tq, tr);
-      if (!treeCell || treeCell.biome !== 'grass') continue;
+  // Classify each eligible grass hex as 'dense' (4 trees, A*-blocked) or 'fringe' (1-2 trees, 90%/80% speed)
+  const denseHexMap = new Map<HexCell, number>(); // cell -> pineBias
+  for (const cell of map.hexCells) {
+    if (!isEligibleForestHex(cell)) continue;
+    for (const belt of allDenseBelts) {
+      if (distToSegment(cell.cx, cell.cz, belt.ax, belt.az, belt.bx, belt.bz) <= belt.radius) {
+        denseHexMap.set(cell, belt.pineBias);
+        break;
+      }
+    }
+  }
 
-      let nearPond = false;
-      for (const pond of TM_PONDS) {
-        if (Math.hypot(tx - pond.x, tz - pond.z) < pond.radius + 2.5) {
-          nearPond = true;
-          break;
+  const fringeHexMap = new Map<HexCell, number>(); // cell -> pineBias
+  for (const [denseCell, pineBias] of denseHexMap) {
+    for (let e = 0; e < 6; e++) {
+      const nb = map.getHexNeighbor(denseCell, e);
+      if (!nb || denseHexMap.has(nb) || fringeHexMap.has(nb)) continue;
+      if (!isEligibleForestHex(nb)) continue;
+      // Keep direct road shoulders mostly crisp; feather ~65% of adjacent hexes into sparse 1-2 tree fringes!
+      const sx = nb.cx >= 0 ? nb.cx : -nb.cx;
+      const sz = nb.cx >= 0 ? nb.cz : -nb.cz;
+      if (noise2D(sx * 0.19 + 5.7, sz * 0.19 + 11.3) > 0.34) {
+        fringeHexMap.set(nb, pineBias);
+      }
+    }
+  }
+  for (const cell of map.hexCells) {
+    if (denseHexMap.has(cell) || fringeHexMap.has(cell) || !isEligibleForestHex(cell)) continue;
+    for (const copse of allLightCopses) {
+      if (Math.hypot(cell.cx - copse.x, cell.cz - copse.z) <= copse.radius) {
+        fringeHexMap.set(cell, copse.pineBias);
+        break;
+      }
+    }
+  }
+
+  const isPointInHex = (px: number, pz: number, cell: HexCell): boolean => {
+    const qf = ((Math.sqrt(3) / 3) * px - (1 / 3) * pz) / HEX_R;
+    const rf = ((2 / 3) * pz) / HEX_R;
+    const sf = -qf - rf;
+    let tq = Math.round(qf);
+    let tr = Math.round(rf);
+    const ts = Math.round(sf);
+    const tdq = Math.abs(tq - qf);
+    const tdr = Math.abs(tr - rf);
+    const tds = Math.abs(ts - sf);
+    if (tdq > tdr && tdq > tds) tq = -tr - ts;
+    else if (tdr > tds) tr = -tq - ts;
+    return tq === cell.q && tr === cell.r;
+  };
+
+  // Spatial bucket for fast min-distance check while planting ~1300 trees
+  const treePlaceBuckets = new Map<string, [number, number][]>();
+  const addPlacedTreeCoord = (x: number, z: number) => {
+    placedCoords.push([x, z]);
+    const bx = Math.floor(x / 4);
+    const bz = Math.floor(z / 4);
+    const key = `${bx},${bz}`;
+    let b = treePlaceBuckets.get(key);
+    if (!b) {
+      b = [];
+      treePlaceBuckets.set(key, b);
+    }
+    b.push([x, z]);
+  };
+  for (let i = 0; i < placedCoords.length; i++) {
+    const [px, pz] = placedCoords[i];
+    const key = `${Math.floor(px / 4)},${Math.floor(pz / 4)}`;
+    let b = treePlaceBuckets.get(key);
+    if (!b) {
+      b = [];
+      treePlaceBuckets.set(key, b);
+    }
+    b.push([px, pz]);
+  }
+  const hasTreeCloserThan = (x: number, z: number, minDistSq: number): boolean => {
+    const bx = Math.floor(x / 4);
+    const bz = Math.floor(z / 4);
+    for (let dx = -1; dx <= 1; dx++) {
+      for (let dz = -1; dz <= 1; dz++) {
+        const b = treePlaceBuckets.get(`${bx + dx},${bz + dz}`);
+        if (!b) continue;
+        for (let k = 0; k < b.length; k++) {
+          const ddx = x - b[k][0];
+          const ddz = z - b[k][1];
+          if (ddx * ddx + ddz * ddz < minDistSq) return true;
         }
       }
-      if (nearPond) continue;
+    }
+    return false;
+  };
 
+  const plantTreesInHex = (
+    cell: HexCell,
+    targetCount: number,
+    minDistSq: number,
+    pineBias: number,
+    isDense: boolean
+  ) => {
+    let placed = 0;
+    const baseAngle = rng() * Math.PI * 2;
+    const maxAttempts = targetCount * 14;
+    for (let attempt = 0; attempt < maxAttempts && placed < targetCount; attempt++) {
+      let tx: number;
+      let tz: number;
+      if (isDense && attempt < targetCount) {
+        // Seed first pass on jittered sector rings so 4 trees pack cleanly & naturally inside the hex!
+        const ang = baseAngle + (attempt * Math.PI * 2) / targetCount + (rng() - 0.5) * 0.55;
+        const rad = HEX_R * (0.34 + rng() * 0.42);
+        tx = cell.cx + Math.cos(ang) * rad;
+        tz = cell.cz + Math.sin(ang) * rad;
+      } else {
+        const ang = rng() * Math.PI * 2;
+        const rad = Math.sqrt(rng()) * (HEX_R * 0.80);
+        tx = cell.cx + Math.cos(ang) * rad;
+        tz = cell.cz + Math.sin(ang) * rad;
+      }
+
+      if (!isPointInHex(tx, tz, cell)) continue;
+      if (!isClear(tx, tz, 1.35)) continue;
+      if (isOnAnyRoad(tx, tz, 4.1)) continue;
       const ty = map.getTerrainHeight(tx, tz);
-      if (ty < WATER_Y + 0.2) continue; // Flat meadow is only 0.45 above the water
+      if (ty < WATER_Y + 0.2) continue;
       map.getTerrainNormal(tx, tz, tmpN);
       if (tmpN.y < 0.78) continue;
+      if (hasTreeCloserThan(tx, tz, minDistSq)) continue;
 
-      let tooClose = false;
-      for (let k = 0; k < placedCoords.length; k++) {
-        const dx = tx - placedCoords[k][0];
-        const dz = tz - placedCoords[k][1];
-        if (dx * dx + dz * dz < 6.2) {
-          tooClose = true;
-          break;
-        }
-      }
-      if (tooClose) continue;
-
-      placedCoords.push([tx, tz]);
+      addPlacedTreeCoord(tx, tz);
       placed++;
 
-      const sc = 2.8 + rng() * 1.65;
+      const sc = isDense ? 2.65 + rng() * 1.45 : 2.85 + rng() * 1.55;
       const hStretch = 0.92 + rng() * 0.24;
       const tint = new THREE.Color('#ffffff').offsetHSL(0, 0, (rng() - 0.5) * 0.06);
       const entry: TreeInst = {
@@ -1126,9 +1250,19 @@ export function buildTwistedMeadowsProps(
         leanZ: (rng() - 0.5) * 0.07,
         color: tint,
       };
-      if (rng() < grove.pineBias) pineList.push(entry);
+      if (rng() < pineBias) pineList.push(entry);
       else oakList.push(entry);
     }
+  };
+
+  for (const [cell, pineBias] of denseHexMap) {
+    // 4 trees per dense hex (3+ blocks A* -> airtight forest wall; chop 2 trees to open an 80% path!)
+    plantTreesInHex(cell, 4, 2.55, pineBias, true);
+  }
+  for (const [cell, pineBias] of fringeHexMap) {
+    // 1 or 2 trees per fringe hex (90% / 80% speed, weave around trunk hitboxes!)
+    const fringeCount = rng() < 0.55 ? 2 : 1;
+    plantTreesInHex(cell, fringeCount, 4.2, pineBias, false);
   }
 
   const buildTrees = (
@@ -1329,8 +1463,8 @@ export function buildTwistedMeadowsProps(
       const d = Math.hypot((x - r.x) / (r.rx + 7), (z - r.z) / (r.rz + 7));
       if (d < 1.0) return true;
     }
-    for (const g of allGroves) {
-      if (Math.hypot(x - g.x, z - g.z) < g.radius + 7.5) return true;
+    for (const b of allDenseBelts) {
+      if (distToSegment(x, z, b.ax, b.az, b.bx, b.bz) < b.radius + 7.5) return true;
     }
     return false;
   };
