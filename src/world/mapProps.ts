@@ -26,7 +26,9 @@ export const MAP_FILE_ASSETS: string[] = [
     asset.replaceAll('{team}', 'red'),
   ]),
   ...Object.values(MINE_MODELS).map((m) => m.asset),
-  'buildings/red/building_barracks_red.gltf', // Built by the AI player
+  // Built by the AI player
+  'buildings/red/building_barracks_red.gltf',
+  'buildings/red/building_archeryrange_red.gltf',
 ];
 
 /** Puts everything in a map file on the ground, for any map. */
@@ -96,6 +98,7 @@ export function buildMapProps(
       isTower: kind === 'tower',
       bountyGold: rules.bountyGold,
       foodBonus: stats.foodBonus,
+      trains: stats.trains,
       mesh: obj,
     });
     const inFront = (dist: number, height: number) =>

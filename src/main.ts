@@ -21,16 +21,18 @@ import {
 } from './world/construction';
 import { EconomyNodesManager } from './world/economyNodes';
 import { EffectsSystem, buildEffectsSystem } from './world/effects';
-import { EnemyBuildingsManager } from './world/enemyBuildings';
+import { EnemyBuilding, EnemyBuildingsManager } from './world/enemyBuildings';
 import { FogOfWarSystem, buildFogOfWarSystem } from './world/fogOfWar';
 import { KAYKIT_TERRAIN_ASSETS, buildKayKitHexTerrain } from './world/kaykitHexTerrain';
 import {
   AnimatedPart,
   REQUIRED_ASSETS,
 } from './world/propsAndBuildings';
+import { MAX_TRAINING_QUEUE } from './world/gameRules';
 import { MAP_FILE_ASSETS } from './world/mapProps';
 import { TerrainResult, buildTerrain } from './world/terrain';
 import { SharedWorldUniforms, createSharedWorldUniforms } from './world/tslShaders';
+import { type TrainingQueue, type TrainingSystem, createTrainingSystem } from './world/training';
 import { InteractiveTreeManager } from './world/treeManager';
 import {
   ResourceKind,
@@ -63,6 +65,7 @@ interface ActiveMapRuntime {
   enemyBuildings: EnemyBuildingsManager;
   construction: ConstructionSystem;
   redConstruction: ConstructionSystem | null;
+  training: TrainingSystem;
   ai: AiPlayer | null; // Null on maps where red is just an outpost
   gameOver: boolean;
   keepDropoffPos: THREE.Vector3;
@@ -100,6 +103,8 @@ async function bootstrap() {
   const cmdPanelBuild = document.getElementById('cmd-panel-build') as HTMLDivElement;
   const cmdPanelTrain = document.getElementById('cmd-panel-train') as HTMLDivElement;
   const cmdTabs = document.querySelectorAll<HTMLButtonElement>('.cmd-tab[data-cmd-tab]');
+  const trainingStripEl = document.getElementById('training-strip') as HTMLDivElement;
+  const idleWorkersBtn = document.getElementById('btn-idle-workers') as HTMLButtonElement;
   const buildBtns = document.querySelectorAll<HTMLButtonElement>('[data-build]');
   const trainBtns = document.querySelectorAll<HTMLButtonElement>('[data-train]');
 
@@ -148,14 +153,13 @@ async function bootstrap() {
     resWoodEl.textContent = String(resources.wood);
     resStoneEl.textContent = String(resources.stone);
     resGoldEl.textContent = String(resources.gold);
-    const foodUsed = activeRuntime ? activeRuntime.units.getFoodUsed() : 5;
+    const foodUsed = activeRuntime ? activeRuntime.units.getFoodUsed() + activeRuntime.training.getReservedFood() : 5;
     const foodCap = activeRuntime ? activeRuntime.foodCapacity : 12;
     resFoodEl.textContent = `${foodUsed} / ${foodCap}`;
     resFoodEl.style.color = foodUsed >= foodCap ? '#fca5a5' : '#fff4d2';
     armyCount = activeRuntime ? activeRuntime.units.getArmyCount() : 0;
     armyCountBtn.textContent = `⚔️ Armé (${armyCount})`;
 
-    const hasBarracks = activeRuntime?.construction.hasCompletedBarracks() ?? false;
     const placingKind = activeRuntime?.construction.getPlacingKind() ?? null;
 
     buildBtns.forEach((btn) => {
@@ -169,18 +173,15 @@ async function bootstrap() {
     trainBtns.forEach((btn) => {
       const ut = btn.dataset.train as UnitType;
       const c = UNIT_COSTS[ut];
-      const hasFood = foodUsed + c.food <= foodCap;
-      const canAfford = resources.gold >= c.gold && resources.wood >= c.wood;
-      const techOk = !c.requiresBarracks || hasBarracks;
-      btn.disabled = !hasFood || !canAfford || !techOk;
-      if (!techOk) {
-        btn.title = 'Bygg en Kasern först för att träna soldater!';
-      } else if (!hasFood) {
-        btn.title = 'Fullt i Mat-kapacitet! Bygg en Väderkvarn (+6 Mat).';
-      } else {
-        btn.title = `Träna ${c.label}`;
-      }
+      const trainers = (activeRuntime?.training.getQueues() ?? []).filter((q) => q.unitType === ut);
+      const queue = pickQueue(ut);
+      btn.classList.toggle('hidden', selectedBuilding !== null && selectedBuilding.trains !== ut);
+      btn.disabled = !queue || resources.gold < c.gold || resources.wood < c.wood;
+      if (trainers.length === 0) btn.title = `Kräver ${TRAINED_IN[ut]}`;
+      else if (!queue) btn.title = 'Kön är full';
+      else btn.title = `Träna ${c.label} (${c.trainSeconds} s)`;
     });
+    renderTrainingStrip();
 
     if (placingKind) {
       const bp = BUILDING_BLUEPRINTS[placingKind];
@@ -190,6 +191,117 @@ async function bootstrap() {
       placementBannerEl.classList.add('hidden');
     }
   };
+
+  // ---- Training queues. With a building selected the panel is about that one, otherwise about all of them.
+  const TRAINED_IN: Record<UnitType, string> = { worker: 'Slottet', knight: 'en Kasern', archer: 'en Skyttebana' };
+  let selectedBuilding: EnemyBuilding | null = null;
+  const buildingRing = new THREE.Mesh(
+    new THREE.RingGeometry(0.94, 1, 48).rotateX(-Math.PI / 2),
+    new THREE.MeshBasicMaterial({ color: '#4ade80', transparent: true, opacity: 0.85, depthWrite: false, toneMapped: false })
+  );
+  buildingRing.visible = false;
+
+  const selectBuilding = (b: EnemyBuilding | null) => {
+    if (selectedBuilding === b) return;
+    selectedBuilding = b;
+    buildingRing.visible = b !== null;
+    if (b) {
+      buildingRing.position.set(b.x, b.y + 0.14, b.z);
+      buildingRing.scale.setScalar(b.radius + 1.2);
+      activeRuntime?.units.selectOnly(null);
+      if (b.trains !== null) setCommandTab('train');
+      soundManager.playUI('uiClick');
+    }
+    refreshEconomyUI();
+  };
+
+  /** Where the next unit of a kind goes: the selected building, or the one with the shortest queue. */
+  const pickQueue = (ut: UnitType): TrainingQueue | null =>
+    (activeRuntime?.training.getQueues() ?? [])
+      .filter((q) => q.unitType === ut && q.count < MAX_TRAINING_QUEUE)
+      .filter((q) => !selectedBuilding || q.building === selectedBuilding)
+      .reduce<TrainingQueue | null>((a, b) => (!a || b.count - b.progress < a.count - a.progress ? b : a), null);
+
+  let progressFills: { queue: TrainingQueue; fill: HTMLElement }[] = [];
+  const renderTrainingStrip = () => {
+    trainingStripEl.innerHTML = '';
+    progressFills = [];
+    const queues = activeRuntime?.training.getQueues() ?? [];
+    const addSlot = (queue: TrainingQueue, text: string, title: string, onClick: () => void, withProgress: boolean) => {
+      const el = document.createElement('button');
+      el.className = 'train-slot';
+      el.textContent = text;
+      el.title = title;
+      el.addEventListener('click', onClick);
+      if (withProgress) {
+        const fill = document.createElement('span');
+        fill.className = 'train-fill';
+        el.appendChild(fill);
+        progressFills.push({ queue, fill });
+      }
+      trainingStripEl.appendChild(el);
+      return el;
+    };
+    const selected = queues.find((q) => q.building === selectedBuilding);
+    const shown = selected ? [selected] : queues;
+    if (selected) {
+      const { icon, label } = UNIT_COSTS[selected.unitType];
+      const name = document.createElement('span');
+      name.className = 'train-name';
+      name.textContent = selected.building.name;
+      trainingStripEl.appendChild(name);
+      for (let i = 0; i < MAX_TRAINING_QUEUE; i++) {
+        const filled = i < selected.count;
+        const el = addSlot(
+          selected,
+          filled ? icon : '',
+          filled ? `Avbryt ${label} (allt betalas tillbaka)` : '',
+          () => activeRuntime?.training.cancel(selected.building, i),
+          i === 0 && filled
+        );
+        el.disabled = !filled;
+      }
+    } else {
+      for (const q of queues) {
+        const { icon } = UNIT_COSTS[q.unitType];
+        addSlot(q, q.count > 0 ? `${icon} ${q.count}` : icon, `Visa ${q.building.name}`, () => selectBuilding(q.building), q.count > 0)
+          .classList.toggle('idle', q.count === 0);
+      }
+    }
+    if (shown.some((q) => q.count > 0 && !q.started)) {
+      const warn = document.createElement('span');
+      warn.className = 'train-warning';
+      warn.textContent = 'Behöver mer mat';
+      warn.title = 'Bygg en Väderkvarn (+6 Mat)';
+      trainingStripEl.appendChild(warn);
+    }
+    updateTrainingProgress();
+  };
+  const updateTrainingProgress = () => {
+    for (const { queue, fill } of progressFills) fill.style.width = `${queue.progress * 100}%`;
+  };
+
+  // ---- Workers without a job
+  const idleWorkers = () =>
+    (activeRuntime?.units.getTeamUnits('blue') ?? []).filter(
+      (u) => u.unitType === 'worker' && activeRuntime!.units.isStandingIdle(u)
+    );
+  let lastIdleWorkerId = -1;
+  const refreshIdleWorkers = () => {
+    const count = idleWorkers().length;
+    idleWorkersBtn.textContent = `💤 Lediga (${count})`;
+    idleWorkersBtn.classList.toggle('hidden', count === 0);
+  };
+  idleWorkersBtn.addEventListener('click', () => {
+    const idle = idleWorkers();
+    const next = idle.find((u) => u.id > lastIdleWorkerId) ?? idle[0];
+    if (!next || !activeRuntime) return;
+    lastIdleWorkerId = next.id;
+    selectBuilding(null);
+    activeRuntime.units.selectOnly(next);
+    rtsCamera.panToWorld(next.pos.x, next.pos.z);
+    soundManager.playUI('selectUnit');
+  });
 
   const setCommandTab = (tab: 'build' | 'train') => {
     cmdTabs.forEach((t) => t.classList.toggle('active', t.dataset.cmdTab === tab));
@@ -235,27 +347,7 @@ async function bootstrap() {
   const backendLabel = isWebGPU ? 'WebGPU' : 'WebGL2';
 
   const scene = new THREE.Scene();
-
-  // Crisp glowing selection ring shown around a left-clicked friendly building!
-  const buildingSelectRing = new THREE.Mesh(
-    new THREE.RingGeometry(0.88, 1.04, 36),
-    new THREE.MeshBasicMaterial({
-      color: new THREE.Color('#38bdf8'),
-      transparent: true,
-      opacity: 0.9,
-      side: THREE.DoubleSide,
-      depthWrite: false,
-      toneMapped: false,
-    })
-  );
-  buildingSelectRing.rotation.x = -Math.PI / 2;
-  buildingSelectRing.visible = false;
-  buildingSelectRing.renderOrder = 5;
-  scene.add(buildingSelectRing);
-
-  const clearBuildingSelection = () => {
-    buildingSelectRing.visible = false;
-  };
+  scene.add(buildingRing);
 
   const pmrem = new THREE.PMREMGenerator(renderer);
   const envTex = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
@@ -334,12 +426,13 @@ async function bootstrap() {
     const map = entry.load();
 
     // Dispose previous map cleanly
+    selectBuilding(null);
     if (activeRuntime) {
       scene.remove(activeRuntime.root);
       activeRuntime.fogOfWar.dispose();
       activeRuntime = null;
     }
-    clearBuildingSelection();
+    selectBuilding(null);
 
     sharedUniforms.uMapSize.value = map.mapSize;
     atmosphere.setMapScale(map.shadowExtent);
@@ -546,6 +639,18 @@ async function bootstrap() {
       },
       onAttacked,
     });
+    const training = createTrainingSystem({
+      team: 'blue',
+      buildings: enemyBuildings,
+      units,
+      resources,
+      getFoodCapacity: () => activeRuntime?.foodCapacity ?? 0,
+      onChanged: refreshEconomyUI,
+      onTrained: ({ unitType, building: b }) => {
+        soundManager.playAt('trainUnit', b.x, b.z);
+        spawnFloatingPopup(`${UNIT_COSTS[unitType].label} klar!`, '#93c5fd', new THREE.Vector3(b.x, b.y + 5.0, b.z));
+      },
+    });
     if (red) {
       ai = createAiPlayer(map, nav, units, enemyBuildings, red, worldProps.foodCapacity);
     }
@@ -579,6 +684,7 @@ async function bootstrap() {
       enemyBuildings: worldProps.enemyBuildings,
       construction,
       redConstruction: red?.construction ?? null,
+      training,
       ai,
       gameOver: false,
       keepDropoffPos: worldProps.keepDropoffPos,
@@ -731,7 +837,7 @@ async function bootstrap() {
   });
 
   document.getElementById('btn-select-all')?.addEventListener('click', () => {
-    clearBuildingSelection();
+    selectBuilding(null);
     activeRuntime?.units.selectAll();
   });
 
@@ -791,7 +897,7 @@ async function bootstrap() {
   });
 
   armyCountBtn.addEventListener('click', () => {
-    clearBuildingSelection();
+    selectBuilding(null);
     activeRuntime?.units.selectArmy();
   });
 
@@ -811,33 +917,10 @@ async function bootstrap() {
     });
   });
 
-  const keepHasFallen = () =>
-    activeRuntime?.enemyBuildings.buildings.some((b) => b.team === 'blue' && b.isKeep && b.destroyed) ?? false;
-
   trainBtns.forEach((btn) => {
     btn.addEventListener('click', () => {
-      if (!activeRuntime) return;
-      const ut = btn.dataset.train as UnitType;
-      const c = UNIT_COSTS[ut];
-      if (ut === 'worker' && keepHasFallen()) return;
-      const foodUsed = activeRuntime.units.getFoodUsed();
-      if (foodUsed + c.food > activeRuntime.foodCapacity) return;
-      if (resources.gold < c.gold || resources.wood < c.wood) return;
-      if (c.requiresBarracks && !activeRuntime.construction.hasCompletedBarracks()) return;
-
-      const spawnPt =
-        ut === 'worker'
-          ? activeRuntime.keepDropoffPos
-          : activeRuntime.construction.getBarracksSpawnPoint();
-      if (!spawnPt) return;
-
-      resources.gold -= c.gold;
-      resources.wood -= c.wood;
-      activeRuntime.units.spawnUnit(ut, spawnPt.x, spawnPt.z);
-      if (ut !== 'worker') armyCount++;
-      soundManager.playUI('trainUnit');
-      spawnFloatingPopup(`${c.label} tränad!`, '#93c5fd', new THREE.Vector3(spawnPt.x, spawnPt.y + 3.2, spawnPt.z));
-      refreshEconomyUI();
+      const queue = pickQueue(btn.dataset.train as UnitType);
+      if (queue && activeRuntime?.training.enqueue(queue.building)) soundManager.playUI('uiClick');
     });
   });
 
@@ -956,11 +1039,12 @@ async function bootstrap() {
       isBoxSelecting = false;
       selectionBoxEl.classList.add('hidden');
       if (activeRuntime && btn === 0) {
-        clearBuildingSelection();
+        selectBuilding(null);
         const minX = Math.min(pointerDownX, e.clientX);
         const minY = Math.min(pointerDownY, e.clientY);
         const maxX = Math.max(pointerDownX, e.clientX);
         const maxY = Math.max(pointerDownY, e.clientY);
+        selectBuilding(null);
         activeRuntime.units.selectInScreenRect(
           minX,
           minY,
@@ -1015,11 +1099,11 @@ async function bootstrap() {
     if (btn === 0) {
       // 1. Left-click on friendly unit -> select it (Ctrl+Left-click toggles multi-select!)
       if (activeRuntime.units.selectUnitAt(pt.x, pt.z, wasCtrl)) {
-        clearBuildingSelection();
+        selectBuilding(null);
         return;
       }
 
-      // 2. Left-click on friendly building (3D mesh raycast + ground fallback) -> select building!
+      // 2. Left-click on friendly building (3D mesh raycast + ground fallback) -> select building & show queue!
       if (!wasCtrl) {
         const hitFriendlyBldg =
           pickFriendlyBuilding3D(e.clientX, e.clientY) ??
@@ -1030,25 +1114,13 @@ async function bootstrap() {
             (b) => b.team === 'blue' && !b.destroyed
           );
         if (hitFriendlyBldg) {
-          activeRuntime.units.clearSelection();
-          buildingSelectRing.position.set(hitFriendlyBldg.x, hitFriendlyBldg.y + 0.14, hitFriendlyBldg.z);
-          buildingSelectRing.scale.setScalar(Math.max(3.1, hitFriendlyBldg.radius + 0.6));
-          buildingSelectRing.visible = true;
-          soundManager.playUI('selectUnit');
-          const hitBuiltKind = activeRuntime.construction.hitTestCompletedBuilding(
-            hitFriendlyBldg.x,
-            hitFriendlyBldg.z
-          );
-          if (hitFriendlyBldg.isKeep || hitBuiltKind === 'barracks') {
-            setCommandTab('train');
-          }
-          refreshEconomyUI();
+          selectBuilding(hitFriendlyBldg);
           return;
         }
 
         // 3. Left-click on empty ground -> clear all selection!
+        selectBuilding(null);
         activeRuntime.units.clearSelection();
-        clearBuildingSelection();
       }
       return;
     }
@@ -1080,8 +1152,9 @@ async function bootstrap() {
   // Keyboard shortcuts 1-5 + Escape to cancel building placement
   window.addEventListener('keydown', (e) => {
     if (!activeRuntime) return;
-    if (e.code === 'Escape' && activeRuntime.construction.isPlacing()) {
+    if (e.code === 'Escape') {
       activeRuntime.construction.cancelPlacement();
+      selectBuilding(null);
       refreshEconomyUI();
       return;
     }
@@ -1165,6 +1238,10 @@ async function bootstrap() {
       activeRuntime.enemyBuildings.update(dt, fowQuery);
       activeRuntime.construction.update(dt);
       activeRuntime.redConstruction?.update(dt, fowQuery);
+      activeRuntime.training.update(dt);
+      if (selectedBuilding?.destroyed) selectBuilding(null);
+      updateTrainingProgress();
+      refreshIdleWorkers();
       if (aiEnabled && !activeRuntime.gameOver) activeRuntime.ai?.update(dt);
       activeRuntime.units.update(dt, elapsed, fowQuery, camera);
       const unitPositions = activeRuntime.units.getPositions();

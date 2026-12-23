@@ -31,6 +31,7 @@ import {
 } from './mapData';
 import type { SharedWorldUniforms } from './terrain';
 import { EconomyNodesManager, createEconomyNodesManager } from './economyNodes';
+import { BUILDING_STATS } from './gameRules';
 import { EnemyBuilding, EnemyBuildingsManager, createEnemyBuildingsManager } from './enemyBuildings';
 import { InteractiveTreeManager, createInteractiveTreeManager } from './treeManager';
 import { StaticCollider, computeBuildingColliderRadius } from './worldMap';
@@ -342,7 +343,7 @@ export function buildWorldPropsAndBuildings(
   // 2. CITADEL KEEP & INNER COURTYARD (Alliance Blue)
   // ==========================================================================
   const keepYaw = Math.atan2(1, 1); // Face SE toward main gate & river valley
-  placeModel('buildings/blue/building_castle_blue.gltf', -24.5, -20.0, 4.35, keepYaw, undefined, 0.15, 5.8);
+  const castle = placeModel('buildings/blue/building_castle_blue.gltf', -24.5, -20.0, 4.35, keepYaw, undefined, 0.15, 5.8);
   // Crisp rectangular glowing castle lancet windows aligned with keep masonry
   addWindowGlow(-22.15, CITADEL_Y + 4.15, -17.65, keepYaw, 1.15, 1.85);
   addWindowGlow(-22.55, CITADEL_Y + 9.45, -18.05, keepYaw, 1.05, 1.65);
@@ -437,6 +438,19 @@ export function buildWorldPropsAndBuildings(
   group.add(economyNodes.group);
   const enemyBuildings = createEnemyBuildingsManager(bank);
   group.add(enemyBuildings.group);
+  enemyBuildings.registerBuilding({
+    team: 'blue',
+    name: 'Slottet',
+    x: -24.5,
+    y: CITADEL_Y,
+    z: -20.0,
+    radius: 5.8,
+    scale: 4.35,
+    maxHp: BUILDING_STATS.keep.maxHp,
+    isKeep: true,
+    trains: BUILDING_STATS.keep.trains,
+    mesh: castle,
+  });
   // Demo quarry stones beside the West Grove & Gold Mine on SW Farm
   const demoStones: [number, number, number][] = [
     [-28.5, 6.2, 9.6],

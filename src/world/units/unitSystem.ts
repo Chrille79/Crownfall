@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import type { EnemyBuilding } from '../enemyBuildings';
 import { WATER_Y } from '../mapData';
 import { loadCharacterAssets } from './assets';
 import { createUnitBehavior } from './behavior';
@@ -9,7 +10,7 @@ import { createUnitEffects } from './effects';
 import { createUnitGathering } from './gathering';
 import { createUnitMovement } from './movement';
 import { createUnitSelection } from './selection';
-import type { FowQuery, HpBarDescriptor, UnitSystem, UnitTeam, UnitType } from './types';
+import type { FowQuery, HpBarDescriptor, UnitSystem, UnitType } from './types';
 import { createUnitFactory } from './unitFactory';
 import { BASE_UNIT_SCALE, createUnitWorld, type UnitSystemDeps } from './world';
 
@@ -36,7 +37,7 @@ export async function buildUnitSystem(deps: UnitSystemDeps): Promise<UnitSystem>
   const { createUnitInstance, removeUnit, switchUnitAnim, syncCarriedVisuals } = factory;
   const { refreshSelectionRings } = selection;
   const { clearUnitTargets, orderMove } = movement;
-  const { assignInitialRoles, assignNextByRole } = gathering;
+  const { assignInitialRoles } = gathering;
 
   // Spawn Blue Workers + Red Enemy Defenders
   for (const sp of map.workerSpawns) {
@@ -51,27 +52,36 @@ export async function buildUnitSystem(deps: UnitSystemDeps): Promise<UnitSystem>
     }
   }
 
-  const spawnUnit = (unitType: UnitType, x: number, z: number, team: UnitTeam = 'blue') => {
-    const jitterX = (Math.random() - 0.5) * 2.2;
-    const jitterZ = (Math.random() - 0.5) * 2.2;
-    // Never spawn on ground that is cut off from the base (barracks can stand next to a cliff)
-    const { keepDropoffPos } = baseOf(team);
-    const spot = nav.resolveReachable(keepDropoffPos.x, keepDropoffPos.z, x + jitterX, z + jitterZ) ?? { x, z };
-    const u = createUnitInstance(unitType, spot.x, spot.z, 0.6, team, 'wood');
-    if (team === 'blue') {
-      if (unitType === 'worker') {
-        u.selected = false;
-        assignNextByRole(u, 'wood');
-      } else {
-        for (const other of units) {
-          if (other.team === 'blue' && other.unitType === 'worker') other.selected = false;
-        }
-        u.selected = true;
-        orderMove(u, spot.x + 3.0, spot.z + 2.5);
+  /** Rows in front of the building, nearest first and from the middle outwards. */
+  const findAssemblySpot = (b: EnemyBuilding, doorDist: number) => {
+    const { keepDropoffPos: home } = baseOf(b.team);
+    const yaw = b.mesh.rotation.y;
+    for (let row = 0; row < 6; row++) {
+      for (const col of [0, 1, -1, 2, -2, 3, -3]) {
+        const ahead = doorDist + 2.2 + row * 1.9;
+        const side = col * 1.9;
+        const x = b.x + Math.sin(yaw) * ahead + Math.cos(yaw) * side;
+        const z = b.z + Math.cos(yaw) * ahead - Math.sin(yaw) * side;
+        if (!nav.isWalkablePoint(x, z, b.y) || !nav.isReachable(home.x, home.z, x, z)) continue;
+        const taken = units.some((u) => u.alive && Math.hypot(u.moveTarget.x - x, u.moveTarget.z - z) < 1.5);
+        if (!taken) return { x, z };
       }
-    } else if (unitType === 'worker') {
-      assignNextByRole(u, 'wood');
     }
+    return null;
+  };
+
+  const spawnUnit = (unitType: UnitType, b: EnemyBuilding) => {
+    const { keepDropoffPos: home } = baseOf(b.team);
+    const yaw = b.mesh.rotation.y;
+    const doorDist = b.radius + 0.6;
+    const doorX = b.x + Math.sin(yaw) * doorDist;
+    const doorZ = b.z + Math.cos(yaw) * doorDist;
+    // Never come out on ground that is cut off from the base (the building can stand next to a cliff)
+    const door = nav.resolveReachable(home.x, home.z, doorX, doorZ) ?? { x: doorX, z: doorZ };
+    const spot = findAssemblySpot(b, doorDist);
+    const u = createUnitInstance(unitType, door.x, door.z, yaw, b.team, 'wood');
+    u.selected = false;
+    if (spot) orderMove(u, spot.x, spot.z);
     refreshSelectionRings();
   };
 
@@ -139,6 +149,7 @@ export async function buildUnitSystem(deps: UnitSystemDeps): Promise<UnitSystem>
     selectAll: selection.selectAll,
     selectArmy: selection.selectArmy,
     clearSelection: selection.clearSelection,
+    selectOnly: selection.selectOnly,
     selectUnitAt: selection.selectUnitAt,
     selectInScreenRect: selection.selectInScreenRect,
     spawnUnit,

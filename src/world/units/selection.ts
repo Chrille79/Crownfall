@@ -59,6 +59,13 @@ export function createUnitSelection(world: UnitWorld) {
     if (changed) refreshSelectionRings();
   };
 
+  const selectOnly = (unit: GameUnit | null) => {
+    for (const u of units) {
+      if (u.team === 'blue') u.selected = u === unit;
+    }
+    refreshSelectionRings();
+  };
+
   const selectUnitAt = (x: number, z: number, toggle = false): boolean => {
     let clickedUnit: GameUnit | null = null;
     let bestDist = 2.05 * world.scaleMultiplier;
@@ -120,6 +127,7 @@ export function createUnitSelection(world: UnitWorld) {
     selectAll,
     selectArmy,
     clearSelection,
+    selectOnly,
     selectUnitAt,
     selectInScreenRect,
   };
