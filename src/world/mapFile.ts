@@ -3,6 +3,7 @@ import { MAP_BUILDINGS, MINE_MODELS, PLAYER_MINE_VISION } from './gameRules';
 import { HEX_NEIGHBOR_DIRS, HexBiome, HexCell, LEVEL_TO_METERS, hexKey, hexToWorld } from './mapData';
 import type { UnitTeam } from './units/types';
 import {
+  DayCycleConfig,
   InitialWorkerRole,
   MapCameraPreset,
   MapVisionSource,
@@ -59,6 +60,8 @@ export interface MapFile {
   torches: { x: number; z: number; light?: boolean; campfire?: boolean }[];
   /** Circles kept free from grass and pebbles: [x, z, radius] */
   clearings: [number, number, number][];
+  /** Optional per-map day/night cycle settings (duration, starting hour, phase weights, or fixed night/sunset map). */
+  dayCycle?: DayCycleConfig;
 }
 
 export const GROUND_CODES: Record<string, HexBiome> = {
@@ -262,5 +265,6 @@ export function createMapFromFile(file: MapFile): WorldMapData {
     minimapLandmarks,
     shadowExtent: Math.round(file.size * 0.58),
     maxCameraDist: Math.round(file.size * 0.66),
+    dayCycle: file.dayCycle,
   };
 }

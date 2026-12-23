@@ -93,6 +93,11 @@ async function bootstrap() {
   const resStoneEl = document.getElementById('res-stone') as HTMLSpanElement;
   const resGoldEl = document.getElementById('res-gold') as HTMLSpanElement;
   const resFoodEl = document.getElementById('res-food') as HTMLSpanElement;
+  const clockIconEl = document.getElementById('clock-icon') as HTMLSpanElement;
+  const clockTimeEl = document.getElementById('clock-time') as HTMLSpanElement;
+  const clockDayEl = document.getElementById('clock-day') as HTMLSpanElement;
+  const dayCycleToggle = document.getElementById('toggle-day-cycle') as HTMLInputElement;
+  const dayCycleLabelEl = document.getElementById('day-cycle-label') as HTMLSpanElement;
   const floatingPopupsEl = document.getElementById('floating-popups') as HTMLDivElement;
   const selectionBoxEl = document.getElementById('selection-box') as HTMLDivElement;
   const hpBarsLayerEl = document.getElementById('hp-bars-layer') as HTMLDivElement;
@@ -441,6 +446,13 @@ async function bootstrap() {
     sharedUniforms.uMapSize.value = map.mapSize;
     atmosphere.setMapScale(map.shadowExtent);
     atmosphere.setMapIsland(map);
+    atmosphere.configureDayCycle(map.dayCycle);
+    const clk = atmosphere.getClockState();
+    dayCycleToggle.checked = clk.enabled;
+    dayCycleLabelEl.textContent =
+      clk.durationSeconds > 0
+        ? `Dynamisk cykel (${Math.round(clk.durationSeconds / 60)} min)`
+        : 'Dynamisk cykel (låst bana)';
     rtsCamera.configureForMap(map);
 
     const root = new THREE.Group();
@@ -777,6 +789,12 @@ async function bootstrap() {
   });
 
   const todButtons = document.querySelectorAll<HTMLButtonElement>('#tod-buttons .tod-btn');
+  dayCycleToggle.addEventListener('change', () => {
+    atmosphere.setCycleEnabled(dayCycleToggle.checked);
+    const clk = atmosphere.getClockState();
+    dayCycleLabelEl.textContent = `Dynamisk cykel (${Math.round(clk.durationSeconds / 60)} min)`;
+  });
+
   todButtons.forEach((btn) => {
     btn.addEventListener('click', () => {
       const preset = btn.dataset.tod as TimeOfDayPreset;
@@ -1202,7 +1220,7 @@ async function bootstrap() {
   const tick = (now: number) => {
     requestAnimationFrame(tick);
     perfBar.beginFrame(now);
-    const dt = Math.min(0.05, (now - lastTime) / 1000);
+    const dt = Math.max(0, Math.min(0.05, (now - lastTime) / 1000));
     lastTime = now;
     elapsed += dt;
 
@@ -1215,6 +1233,17 @@ async function bootstrap() {
     const camTarget = rtsCamera.getTarget();
     soundManager.setListenerPosition(camTarget.x, camTarget.z, rtsCamera.getDistance());
     atmosphere.update(dt, elapsed, camera.position, camTarget, rtsCamera.getDistance());
+
+    // Keep top-center Warcraft clock & active phase button synced smoothly with the day/night cycle
+    const clk = atmosphere.getClockState();
+    const clkStr = `${String(clk.hours).padStart(2, '0')}:${String(clk.minutes).padStart(2, '0')}`;
+    if (clockTimeEl.textContent !== clkStr) {
+      clockTimeEl.textContent = clkStr;
+      clockDayEl.textContent = `Dag ${clk.day}`;
+      clockIconEl.textContent =
+        clk.phase === 'morning' ? '🌅' : clk.phase === 'day' ? '☀️' : clk.phase === 'sunset' ? '🌇' : '🌙';
+      todButtons.forEach((b) => b.classList.toggle('active', b.dataset.tod === clk.phase));
+    }
 
     const cur = atmosphere.current;
     renderer.toneMappingExposure = cur.exposure;

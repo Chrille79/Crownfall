@@ -57,6 +57,12 @@
           <span class="res-label">Mat</span>
           <span class="res-val" id="res-food">5 / 12</span>
         </div>
+        <div class="res-sep"></div>
+        <div class="res-pill clock-pill" id="clock-pill" title="Dygnscykel — sol, måne, skuggor & facklor följer klockan">
+          <span class="res-icon" id="clock-icon">☀️</span>
+          <span class="res-val" id="clock-time">09:00</span>
+          <span class="res-label" id="clock-day">Dag 1</span>
+        </div>
       </div>
 
       <div id="selection-box" class="hidden"></div>
@@ -97,6 +103,10 @@
 
         <div class="hud-section">
           <div class="hud-label">Tid på dygnet</div>
+          <label class="toggle-row" title="Låt solen, månen och skuggorna rulla automatiskt genom dygnet">
+            <span id="day-cycle-label">Dynamisk dygnscykel (8 min)</span>
+            <input type="checkbox" id="toggle-day-cycle" checked />
+          </label>
           <div class="tod-grid" id="tod-buttons">
             <button data-tod="morning" class="tod-btn">
               <span class="tod-icon">🌅</span><span>Morgon</span>

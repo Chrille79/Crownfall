@@ -30,7 +30,7 @@ import {
   type SharedWorldUniforms,
   createCloudShadowNode,
 } from './tslShaders';
-import type { WorldMapData } from './worldMap';
+import type { DayCycleConfig, DayCyclePhases, WorldMapData } from './worldMap';
 
 export type TimeOfDayPreset = 'morning' | 'day' | 'sunset' | 'night';
 
@@ -179,10 +179,23 @@ function cloneSnapshot(s: LightingSnapshot): LightingSnapshot {
   };
 }
 
+export interface DayClockState {
+  hours: number;
+  minutes: number;
+  day: number;
+  phase: TimeOfDayPreset;
+  enabled: boolean;
+  durationSeconds: number;
+}
+
 export interface AtmosphereSystem {
   current: LightingSnapshot;
   sunLight: THREE.DirectionalLight;
   oceanMesh: THREE.Mesh;
+  configureDayCycle: (config?: DayCycleConfig) => void;
+  setCycleEnabled: (enabled: boolean) => void;
+  isCycleEnabled: () => boolean;
+  getClockState: () => DayClockState;
   setPreset: (preset: TimeOfDayPreset) => void;
   getPreset: () => TimeOfDayPreset;
   setCloudsVisible: (visible: boolean) => void;
@@ -283,8 +296,205 @@ export function buildAtmosphere(
 ): AtmosphereSystem {
   let activePreset: TimeOfDayPreset = 'day';
   const current = cloneSnapshot(PRESETS.day);
-  let target = PRESETS.day;
+  const target = cloneSnapshot(PRESETS.day);
   let baseShadowExtent = 74;
+
+  // Dynamic Warcraft III-style Day/Night Cycle (default: 8 min = 480s per full day, configurable per map!)
+  const DEFAULT_PHASES: DayCyclePhases = { morning: 0.15, day: 0.45, sunset: 0.15, night: 0.25 };
+  let cycleEnabled = true;
+  let cycleDurationSec = 480;
+  let phases: DayCyclePhases = { ...DEFAULT_PHASES };
+  // Normalized cycle progress p in [0, 1): 0 = dawn start (05:30), wM = day start (08:30), wM+wD = sunset start (18:30), wM+wD+wS = night start (21:00)
+  let cycleProgress = 0.22;
+  let dayNumber = 1;
+  let clockHours = 9;
+  let clockMinutes = 0;
+
+  const normalizePhases = (raw?: Partial<DayCyclePhases>): DayCyclePhases => {
+    const m = Math.max(0, raw?.morning ?? DEFAULT_PHASES.morning);
+    const d = Math.max(0, raw?.day ?? DEFAULT_PHASES.day);
+    const s = Math.max(0, raw?.sunset ?? DEFAULT_PHASES.sunset);
+    const n = Math.max(0, raw?.night ?? DEFAULT_PHASES.night);
+    const sum = m + d + s + n;
+    if (sum <= 0.001) return { ...DEFAULT_PHASES };
+    return { morning: m / sum, day: d / sum, sunset: s / sum, night: n / sum };
+  };
+
+  const smoothstep01 = (t: number) => {
+    const c = Math.max(0, Math.min(1, t));
+    return c * c * (3 - 2 * c);
+  };
+
+  const progressForPreset = (preset: TimeOfDayPreset): number => {
+    const wM = phases.morning;
+    const wD = phases.day;
+    const wS = phases.sunset;
+    const wN = phases.night;
+    if (preset === 'morning') return wM * 0.45;
+    if (preset === 'day') return wM + wD * 0.42;
+    if (preset === 'sunset') return wM + wD + wS * 0.50;
+    return wM + wD + wS + wN * 0.50;
+  };
+
+  const progressForHour = (hour24: number): number => {
+    const h = ((hour24 % 24) + 24) % 24;
+    // Map intuitive 24h clock onto phase bounds:
+    // Morning [5.5 .. 8.5], Day [8.5 .. 18.5], Sunset [18.5 .. 21.0], Night [21.0 .. 29.5]
+    const wM = phases.morning;
+    const wD = phases.day;
+    const wS = phases.sunset;
+    const wN = phases.night;
+    if (h >= 5.5 && h < 8.5) return ((h - 5.5) / 3.0) * wM;
+    if (h >= 8.5 && h < 18.5) return wM + ((h - 8.5) / 10.0) * wD;
+    if (h >= 18.5 && h < 21.0) return wM + wD + ((h - 18.5) / 2.5) * wS;
+    const nightH = h >= 21.0 ? h - 21.0 : h + 3.0; // 0..8.5
+    return wM + wD + wS + (nightH / 8.5) * wN;
+  };
+
+  const hourForProgress = (pNorm: number): number => {
+    const p = ((pNorm % 1) + 1) % 1;
+    const wM = phases.morning;
+    const wD = phases.day;
+    const wS = phases.sunset;
+    const wN = phases.night;
+    if (wM > 0 && p < wM) return 5.5 + (p / wM) * 3.0;
+    if (wD > 0 && p < wM + wD) return 8.5 + ((p - wM) / wD) * 10.0;
+    if (wS > 0 && p < wM + wD + wS) return 18.5 + ((p - wM - wD) / wS) * 2.5;
+    const fracN = wN > 0 ? (p - wM - wD - wS) / wN : 0;
+    return (21.0 + fracN * 8.5) % 24;
+  };
+
+  const copySnapshotInto = (dst: LightingSnapshot, src: LightingSnapshot) => {
+    dst.sunDir.copy(src.sunDir);
+    dst.sunColor.copy(src.sunColor);
+    dst.sunIntensity = src.sunIntensity;
+    dst.hemiSky.copy(src.hemiSky);
+    dst.hemiGround.copy(src.hemiGround);
+    dst.hemiIntensity = src.hemiIntensity;
+    dst.fillColor.copy(src.fillColor);
+    dst.fillIntensity = src.fillIntensity;
+    dst.skyTop.copy(src.skyTop);
+    dst.skyMid.copy(src.skyMid);
+    dst.skyHorizon.copy(src.skyHorizon);
+    dst.fogColor.copy(src.fogColor);
+    dst.fogDensity = src.fogDensity;
+    dst.oceanShallow.copy(src.oceanShallow);
+    dst.oceanDeep.copy(src.oceanDeep);
+    dst.oceanFoam.copy(src.oceanFoam);
+    dst.nightFactor = src.nightFactor;
+    dst.exposure = src.exposure;
+    dst.bloomStrength = src.bloomStrength;
+    dst.mistOpacity = src.mistOpacity;
+    dst.skyWeights.day = src.skyWeights.day;
+    dst.skyWeights.morning = src.skyWeights.morning;
+    dst.skyWeights.sunset = src.skyWeights.sunset;
+    dst.skyWeights.night = src.skyWeights.night;
+  };
+
+  const blendSnapshotsInto = (dst: LightingSnapshot, a: LightingSnapshot, b: LightingSnapshot, t: number) => {
+    dst.sunDir.copy(a.sunDir).lerp(b.sunDir, t).normalize();
+    dst.sunColor.copy(a.sunColor).lerp(b.sunColor, t);
+    dst.sunIntensity = a.sunIntensity + (b.sunIntensity - a.sunIntensity) * t;
+    dst.hemiSky.copy(a.hemiSky).lerp(b.hemiSky, t);
+    dst.hemiGround.copy(a.hemiGround).lerp(b.hemiGround, t);
+    dst.hemiIntensity = a.hemiIntensity + (b.hemiIntensity - a.hemiIntensity) * t;
+    dst.fillColor.copy(a.fillColor).lerp(b.fillColor, t);
+    dst.fillIntensity = a.fillIntensity + (b.fillIntensity - a.fillIntensity) * t;
+    dst.skyTop.copy(a.skyTop).lerp(b.skyTop, t);
+    dst.skyMid.copy(a.skyMid).lerp(b.skyMid, t);
+    dst.skyHorizon.copy(a.skyHorizon).lerp(b.skyHorizon, t);
+    dst.fogColor.copy(a.fogColor).lerp(b.fogColor, t);
+    dst.fogDensity = a.fogDensity + (b.fogDensity - a.fogDensity) * t;
+    dst.oceanShallow.copy(a.oceanShallow).lerp(b.oceanShallow, t);
+    dst.oceanDeep.copy(a.oceanDeep).lerp(b.oceanDeep, t);
+    dst.oceanFoam.copy(a.oceanFoam).lerp(b.oceanFoam, t);
+    dst.nightFactor = a.nightFactor + (b.nightFactor - a.nightFactor) * t;
+    dst.exposure = a.exposure + (b.exposure - a.exposure) * t;
+    dst.bloomStrength = a.bloomStrength + (b.bloomStrength - a.bloomStrength) * t;
+    dst.mistOpacity = a.mistOpacity + (b.mistOpacity - a.mistOpacity) * t;
+    dst.skyWeights.day = a.skyWeights.day + (b.skyWeights.day - a.skyWeights.day) * t;
+    dst.skyWeights.morning = a.skyWeights.morning + (b.skyWeights.morning - a.skyWeights.morning) * t;
+    dst.skyWeights.sunset = a.skyWeights.sunset + (b.skyWeights.sunset - a.skyWeights.sunset) * t;
+    dst.skyWeights.night = a.skyWeights.night + (b.skyWeights.night - a.skyWeights.night) * t;
+  };
+
+  // Evaluate continuous lighting + true sweeping sun/moon shadow arc at progress p in [0, 1)
+  const evaluateCycleTarget = (pNorm: number) => {
+    const p = ((pNorm % 1) + 1) % 1;
+    const wM = phases.morning;
+    const wD = phases.day;
+    const wS = phases.sunset;
+    const wN = phases.night;
+    const b1 = wM;
+    const b2 = wM + wD;
+    const b3 = wM + wD + wS;
+
+    // Determine active phase label for HUD buttons
+    if (p < b1) activePreset = 'morning';
+    else if (p < b2) activePreset = 'day';
+    else if (p < b3) activePreset = 'sunset';
+    else activePreset = 'night';
+
+    // Update human-readable 24h clock
+    const hFloat = hourForProgress(p);
+    clockHours = Math.floor(hFloat) % 24;
+    clockMinutes = Math.floor((hFloat - Math.floor(hFloat)) * 60);
+
+    // Build smooth circular keyframes from active non-zero phases
+    const stops: { p: number; preset: TimeOfDayPreset }[] = [];
+    if (wM > 0.001) stops.push({ p: wM * 0.42, preset: 'morning' });
+    if (wD > 0.001) {
+      stops.push({ p: b1 + wD * 0.22, preset: 'day' });
+      stops.push({ p: b1 + wD * 0.78, preset: 'day' });
+    }
+    if (wS > 0.001) stops.push({ p: b2 + wS * 0.52, preset: 'sunset' });
+    if (wN > 0.001) {
+      stops.push({ p: b3 + wN * 0.24, preset: 'night' });
+      stops.push({ p: b3 + wN * 0.78, preset: 'night' });
+    }
+
+    if (stops.length === 1) {
+      copySnapshotInto(target, PRESETS[stops[0].preset]);
+    } else {
+      let idx = stops.length - 1;
+      for (let i = 0; i < stops.length; i++) {
+        if (p >= stops[i].p) idx = i;
+      }
+      const nextIdx = (idx + 1) % stops.length;
+      const sA = stops[idx];
+      const sB = stops[nextIdx];
+      let span = sB.p - sA.p;
+      if (span <= 0) span += 1;
+      let dist = p - sA.p;
+      if (dist < 0) dist += 1;
+      const blendT = smoothstep01(dist / span);
+      blendSnapshotsInto(target, PRESETS[sA.preset], PRESETS[sB.preset], blendT);
+    }
+
+    // Continuous Sun & Moon celestial arc so shadows visibly sweep across the island with the clock!
+    if (b3 > 0.01 && p < b3) {
+      // Daytime sun arc: rises East-NE (p=0), climbs high South-SE at noon, sets West-SW (p=b3)
+      const sunT = p / b3; // 0..1
+      const az = -Math.PI * 0.44 + sunT * Math.PI * 0.92; // smooth east -> south -> west sweep
+      const elevSin = 0.30 + Math.sin(sunT * Math.PI) * 0.52; // ~18° sunrise/sunset -> ~55° noon (always crisp shadows!)
+      const elevCos = Math.sqrt(Math.max(0.01, 1 - elevSin * elevSin));
+      target.sunDir.set(Math.sin(az) * elevCos * -1.0, elevSin, Math.cos(az) * elevCos).normalize();
+
+      // Gentle dim during handover at very start/end of sun arc so dawn/dusk shadow shift feels seamless
+      const edgeFade = Math.min(smoothstep01(sunT / 0.05), smoothstep01((1 - sunT) / 0.05));
+      target.sunIntensity *= 0.65 + 0.35 * edgeFade;
+    } else if (wN > 0.01) {
+      // Nighttime moon arc: glides smoothly across cool northern sky
+      const moonT = (p - b3) / wN; // 0..1
+      const az = Math.PI * 0.32 - moonT * Math.PI * 0.64;
+      const elevSin = 0.44 + Math.sin(moonT * Math.PI) * 0.30;
+      const elevCos = Math.sqrt(Math.max(0.01, 1 - elevSin * elevSin));
+      target.sunDir.set(Math.sin(az) * elevCos, elevSin, -Math.cos(az) * elevCos).normalize();
+
+      const edgeFade = Math.min(smoothstep01(moonT / 0.07), smoothstep01((1 - moonT) / 0.07));
+      target.sunIntensity *= 0.65 + 0.35 * edgeFade;
+    }
+  };
 
   const fog = new THREE.FogExp2(current.fogColor.getHex(), current.fogDensity);
   scene.fog = fog;
@@ -697,9 +907,58 @@ export function buildAtmosphere(
     current,
     sunLight,
     oceanMesh,
+    configureDayCycle(config?: DayCycleConfig) {
+      phases = normalizePhases(config?.phases);
+      dayNumber = 1;
+      if (config?.fixedPreset) {
+        cycleEnabled = false;
+        cycleDurationSec = 0;
+        activePreset = config.fixedPreset;
+        cycleProgress = progressForPreset(config.fixedPreset);
+        copySnapshotInto(target, PRESETS[config.fixedPreset]);
+        copySnapshotInto(current, PRESETS[config.fixedPreset]);
+        const hFloat = hourForProgress(cycleProgress);
+        clockHours = Math.floor(hFloat) % 24;
+        clockMinutes = Math.floor((hFloat - Math.floor(hFloat)) * 60);
+        applyToLights();
+        return;
+      }
+      const dur = config?.durationSeconds ?? 480;
+      cycleDurationSec = Math.max(0, dur);
+      cycleEnabled = cycleDurationSec > 0;
+      cycleProgress = progressForHour(config?.startHour ?? 9.0);
+      evaluateCycleTarget(cycleProgress);
+      copySnapshotInto(current, target);
+      applyToLights();
+    },
+    setCycleEnabled(enabled: boolean) {
+      cycleEnabled = enabled;
+      if (enabled && cycleDurationSec <= 0) cycleDurationSec = 480;
+    },
+    isCycleEnabled() {
+      return cycleEnabled;
+    },
+    getClockState() {
+      return {
+        hours: clockHours,
+        minutes: clockMinutes,
+        day: dayNumber,
+        phase: activePreset,
+        enabled: cycleEnabled,
+        durationSeconds: cycleDurationSec,
+      };
+    },
     setPreset(preset: TimeOfDayPreset) {
       activePreset = preset;
-      target = PRESETS[preset];
+      cycleProgress = progressForPreset(preset);
+      if (cycleEnabled) {
+        evaluateCycleTarget(cycleProgress);
+      } else {
+        copySnapshotInto(target, PRESETS[preset]);
+        const hFloat = hourForProgress(cycleProgress);
+        clockHours = Math.floor(hFloat) % 24;
+        clockMinutes = Math.floor((hFloat - Math.floor(hFloat)) * 60);
+      }
     },
     getPreset() {
       return activePreset;
@@ -731,6 +990,15 @@ export function buildAtmosphere(
       camTarget?: THREE.Vector3,
       camDist?: number
     ) {
+      // Advance Warcraft III-style dynamic day/night clock when enabled!
+      if (dt > 0 && cycleEnabled && cycleDurationSec > 0) {
+        const prevHour = hourForProgress(cycleProgress);
+        cycleProgress = (cycleProgress + dt / cycleDurationSec) % 1;
+        const nextHour = hourForProgress(cycleProgress);
+        if (prevHour > 20 && nextHour < 4) dayNumber++;
+        evaluateCycleTarget(cycleProgress);
+      }
+
       // Snappy ~0.4s time-of-day crossfade with zero pipeline stalls!
       const k = 1 - Math.exp(-dt * 7.5);
       current.sunDir.lerp(target.sunDir, k).normalize();
