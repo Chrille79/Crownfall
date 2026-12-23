@@ -256,21 +256,19 @@ export function createUnitFactory(world: UnitWorld) {
       unitType === 'knight'
         ? team === 'blue'
           ? 180
-          : 130
+          : 170
         : unitType === 'archer'
           ? team === 'blue'
             ? 100
-            : 80
+            : 105
           : 80;
     const attackDamage =
       unitType === 'knight'
         ? team === 'blue'
           ? 24
-          : 15
+          : 22
         : unitType === 'archer'
-          ? team === 'blue'
-            ? 16
-            : 11
+          ? 16
           : 10;
     const attackRange = unitType === 'archer' ? 16.5 : 2.6;
     const attackInterval = unitType === 'archer' ? 1.15 : 0.95;
