@@ -1,10 +1,11 @@
 /// <reference types="vite/client" />
 import type { AssetBank } from '../world/assets';
-import { createMapFromFile, parseMapFile } from '../world/mapFile';
+import { type MapFile, createMapFromFile, parseMapFile } from '../world/mapFile';
 import { buildMapProps } from '../world/mapProps';
 import { type WorldPropsResult, buildWorldPropsAndBuildings } from '../world/propsAndBuildings';
 import type { SharedWorldUniforms } from '../world/terrain';
 import { type WorldMapData, getDemoValleyMap } from '../world/worldMap';
+import { DRAFT_MAP_ID, readDraft } from './draft';
 
 export interface MapEntry {
   id: string;
@@ -14,8 +15,7 @@ export interface MapEntry {
   buildProps: (bank: AssetBank, map: WorldMapData, sharedUniforms: SharedWorldUniforms) => WorldPropsResult;
 }
 
-function entryFromFile(data: unknown): MapEntry {
-  const file = parseMapFile(data);
+function entryFromFile(file: MapFile): MapEntry {
   return {
     id: file.id,
     label: file.name,
@@ -28,15 +28,17 @@ function entryFromFile(data: unknown): MapEntry {
 /** Every .json file in this folder is a map. */
 const files = import.meta.glob<unknown>('./*.json', { eager: true, import: 'default' });
 
+export const MAP_FILES: MapFile[] = Object.entries(files).flatMap(([path, data]) => {
+  try {
+    return [parseMapFile(data)];
+  } catch (err) {
+    console.error(`Skipping ${path}:`, err); // One broken map shouldn't stop the game
+    return [];
+  }
+});
+
 export const MAPS: MapEntry[] = [
-  ...Object.entries(files).flatMap(([path, data]) => {
-    try {
-      return [entryFromFile(data)];
-    } catch (err) {
-      console.error(`Skipping ${path}:`, err); // One broken map shouldn't stop the game
-      return [];
-    }
-  }),
+  ...MAP_FILES.map(entryFromFile),
   // The lookdev scene is still built in code
   {
     id: 'demo_valley',
@@ -46,3 +48,16 @@ export const MAPS: MapEntry[] = [
     buildProps: (bank, _map, uniforms) => buildWorldPropsAndBuildings(bank, uniforms),
   },
 ];
+
+/** The map being worked on in the editor, for trying it out before it is saved. */
+export function getDraftEntry(): MapEntry | null {
+  const draft = readDraft();
+  if (!draft) return null;
+  try {
+    const file = parseMapFile({ ...draft.file, id: draft.file.id || DRAFT_MAP_ID });
+    return { ...entryFromFile(file), id: DRAFT_MAP_ID, label: `Utkast: ${file.name}` };
+  } catch (err) {
+    console.error('The draft map cannot be played:', err);
+    return null;
+  }
+}

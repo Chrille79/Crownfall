@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="sv">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Crownfall — Karteditor</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700&family=Inter:wght@400;500;600&display=swap"
+      rel="stylesheet"
+    />
+  </head>
+  <body>
+    <div id="app">
+      <canvas id="scene-canvas"></canvas>
+      <div id="loading-overlay">
+        <div class="loading-card">
+          <div class="loading-crest">✏️</div>
+          <h1>KARTEDITOR</h1>
+          <div class="loading-bar-track"><div id="loading-bar-fill"></div></div>
+          <p id="loading-status">Laddar modeller…</p>
+        </div>
+      </div>
+
+      <header id="ed-top">
+        <input id="ed-name" type="text" maxlength="40" aria-label="Kartans namn" />
+        <span id="ed-unsaved" title="Osparade ändringar">●</span>
+        <div class="ed-sep"></div>
+        <button id="ed-undo" class="cam-btn" title="Ångra (Ctrl+Z)">↶</button>
+        <button id="ed-redo" class="cam-btn" title="Gör om (Ctrl+Y)">↷</button>
+        <div class="ed-sep"></div>
+        <button id="ed-new" class="cam-btn">Ny</button>
+        <select id="ed-open" class="cam-btn" aria-label="Öppna karta"></select>
+        <button id="ed-save" class="cam-btn" title="Spara (Ctrl+S)">Spara</button>
+        <button id="ed-copy" class="cam-btn">Spara kopia</button>
+        <div class="ed-sep"></div>
+        <button id="ed-play" class="cam-btn active">▶ Testspela</button>
+        <button id="ed-exit" class="cam-btn">Till spelet</button>
+      </header>
+
+      <aside id="ed-tools" class="ed-panel"></aside>
+      <aside id="ed-side" class="ed-panel">
+        <div class="hud-section">
+          <div class="hud-label">Rita på båda sidor</div>
+          <div class="cam-grid" id="ed-symmetry"></div>
+        </div>
+        <div class="hud-section">
+          <div class="hud-label">Kontroll</div>
+          <div id="ed-issues"></div>
+        </div>
+        <div class="hud-section">
+          <div class="hud-label">Kameravyer</div>
+          <div id="ed-cameras"></div>
+          <button id="ed-add-camera" class="cam-btn full-btn">+ Lägg till vyn som syns nu</button>
+        </div>
+        <div class="hud-section">
+          <div class="hud-label">Fil</div>
+          <div class="cam-grid">
+            <button id="ed-download" class="cam-btn">Ladda ner</button>
+            <button id="ed-import" class="cam-btn">Importera</button>
+          </div>
+          <input id="ed-file" type="file" accept=".json,application/json" hidden />
+        </div>
+      </aside>
+      <div id="ed-hint"></div>
+      <div id="ed-toast" class="hidden" role="status"></div>
+      <dialog id="ed-new-dialog">
+        <form method="dialog">
+          <h2>Ny karta</h2>
+          <label>Namn <input id="ed-new-name" type="text" maxlength="40" value="Min karta" /></label>
+          <label>Storlek <select id="ed-new-size"></select></label>
+          <p>Kartan börjar som en ö med två färdiga baser.</p>
+          <div class="cam-grid">
+            <button type="button" id="ed-new-cancel" class="cam-btn">Avbryt</button>
+            <button value="ok" class="cam-btn active">Skapa</button>
+          </div>
+        </form>
+      </dialog>
+    </div>
+    <script type="module" src="/src/editor/main.ts"></script>
+  </body>
+</html>

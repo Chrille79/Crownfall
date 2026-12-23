@@ -544,6 +544,7 @@ export function buildWaterSystem(
     // Flat ground road/coast/river tiles only need to receive shadows, saving shadow-map GPU triangles!
     mesh.castShadow = !isFlatSeamlessTile;
     mesh.receiveShadow = true;
+    mesh.name = asset;
     group.add(mesh);
     tileMeshes.push({ mesh, origGeom: baseGeom, seamlessGeom });
   }

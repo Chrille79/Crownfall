@@ -7,7 +7,8 @@ import { ao } from 'three/examples/jsm/tsl/display/GTAONode.js';
 
 import { soundManager } from './audio/soundManager';
 import { createRTSCamera } from './controls/rtsCamera';
-import { type MapEntry, MAPS } from './maps';
+import { type MapEntry, MAPS as SAVED_MAPS, getDraftEntry } from './maps';
+import { DRAFT_MAP_ID } from './maps/draft';
 import { createMinimap } from './ui/minimap';
 import { createPerfBar } from './ui/perfBar';
 import { type AiPlayer, createAiPlayer } from './world/aiPlayer';
@@ -48,7 +49,10 @@ import { buildUnitSystem } from './world/units/unitSystem';
 import { KAYKIT_WATER_ASSETS, WaterSystem, buildWaterSystem } from './world/water';
 import { HexNavigation, WorldMapData, createHexNavigation } from './world/worldMap';
 
-const START_MAP_ID = 'twisted_meadows';
+const DEFAULT_MAP_ID = 'twisted_meadows';
+const START_MAP_ID = new URLSearchParams(location.search).get('map') ?? DEFAULT_MAP_ID;
+const draftEntry = START_MAP_ID === DRAFT_MAP_ID ? getDraftEntry() : null;
+const MAPS = draftEntry ? [draftEntry, ...SAVED_MAPS] : SAVED_MAPS;
 
 interface ActiveMapRuntime {
   entry: MapEntry;
@@ -702,7 +706,7 @@ async function bootstrap() {
     minimapLabelEl.textContent = `${map.name} · ${map.mapSize}×${map.mapSize} m`;
   };
 
-  const startMap = MAPS.find((m) => m.id === START_MAP_ID) ?? MAPS[0];
+  const startMap = MAPS.find((m) => m.id === START_MAP_ID) ?? MAPS.find((m) => m.id === DEFAULT_MAP_ID) ?? MAPS[0];
   loadingStatus.textContent = `Bygger ${startMap.label}…`;
   await loadMap(startMap);
 
@@ -767,6 +771,9 @@ async function bootstrap() {
     });
     mapButtonsWrap.appendChild(btn);
   }
+  document.getElementById('btn-map-editor')!.addEventListener('click', () => {
+    location.href = `/editor.html?map=${encodeURIComponent(activeRuntime?.entry.id ?? DEFAULT_MAP_ID)}`;
+  });
 
   const todButtons = document.querySelectorAll<HTMLButtonElement>('#tod-buttons .tod-btn');
   todButtons.forEach((btn) => {

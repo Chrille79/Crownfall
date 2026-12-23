@@ -53,6 +53,7 @@ export function buildTrees(
     inst.setMatrixAt(i, dummy.matrix);
     inst.setColorAt(i, t.color);
   });
+  inst.name = `${targetGroup.name}_${kind}`;
   targetGroup.add(inst);
   return inst;
 }
@@ -69,6 +70,7 @@ interface DecorInstance {
 
 function addInstances(
   group: THREE.Group,
+  name: string,
   geometry: THREE.BufferGeometry,
   material: THREE.Material,
   list: DecorInstance[],
@@ -76,6 +78,7 @@ function addInstances(
 ): void {
   if (list.length === 0) return;
   const inst = new THREE.InstancedMesh(geometry, material, list.length);
+  inst.name = name;
   inst.castShadow = castShadow;
   inst.receiveShadow = true;
   inst.frustumCulled = frustumCulled;
@@ -243,7 +246,7 @@ export function addMapDecor(
         rotY: rng() * Math.PI * 2,
       });
     }
-    addInstances(group, asset.geometry, asset.material, rocks, { castShadow: true, frustumCulled: true });
+    addInstances(group, `rocks_${variant}`, asset.geometry, asset.material, rocks, { castShadow: true, frustumCulled: true });
   });
 
   // Water lilies, on average one per pond hex
@@ -266,7 +269,7 @@ export function addMapDecor(
         });
       }
     }
-    addInstances(group, lilyAsset.geometry, lilyAsset.material, lilies);
+    addInstances(group, 'lilies', lilyAsset.geometry, lilyAsset.material, lilies);
   }
 
   // Reeds on pond shores, leaning out over the water (not along the open sea)
@@ -302,7 +305,7 @@ export function addMapDecor(
       windAmp: 0.08,
       roughness: 0.76,
     });
-    addInstances(group, asset.geometry, reedMat, reeds);
+    addInstances(group, `reeds_${variant}`, asset.geometry, reedMat, reeds);
   });
 
   // Grass and flowers: dense near forests, cliffs and ponds, sparse out on the open meadow
@@ -381,7 +384,7 @@ export function addMapDecor(
     materialColor.rgb.mul(createMeadowVariationNode()).mul(createCloudShadowNode(sharedUniforms)),
     materialColor.a
   );
-  addInstances(group, createStylizedGrassTuftGeom(), grassMat, grass);
+  addInstances(group, 'grass', createStylizedGrassTuftGeom(), grassMat, grass);
 
   const flowerMat = new THREE.MeshStandardNodeMaterial({
     color: 0xffffff,
@@ -390,5 +393,5 @@ export function addMapDecor(
     side: THREE.DoubleSide,
   });
   applyCrownfallMaterialNodes(flowerMat, sharedUniforms, { windSway: true, windAmp: 0.11 });
-  addInstances(group, createWildflowerClusterGeom(), flowerMat, flowers);
+  addInstances(group, 'flowers', createWildflowerClusterGeom(), flowerMat, flowers);
 }

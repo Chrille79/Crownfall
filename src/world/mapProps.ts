@@ -72,6 +72,7 @@ export function buildMapProps(
 
   // Buildings
   const windowMat = new THREE.MeshStandardMaterial({
+    name: 'window_glow',
     color: new THREE.Color('#2b2016'),
     emissive: new THREE.Color('#ffaa38'),
     emissiveIntensity: 0,
@@ -142,6 +143,7 @@ export function buildMapProps(
       const mat = mesh.material as THREE.MeshStandardMaterial | undefined;
       if (!mesh.isMesh || !mat?.isMeshStandardMaterial) return;
       mesh.material = enhanceStylizedMaterial(mat, sharedUniforms, { windSway: true, windAmp: 0.09, roughness: 0.68 });
+      mesh.material.name = 'flag';
     });
   }
   const torchAnchors: TorchAnchor[] = file.torches.map(({ x, z, light, campfire }) => ({
