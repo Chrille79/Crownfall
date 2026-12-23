@@ -489,6 +489,10 @@ body,
   cursor: pointer;
 }
 
+.toggle-row input[type='range'] {
+  width: 90px;
+}
+
 /* RTS Minimap (bottom-left) */
 #minimap-wrap {
   position: fixed;

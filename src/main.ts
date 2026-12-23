@@ -5,6 +5,7 @@ import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment
 import { bloom } from 'three/examples/jsm/tsl/display/BloomNode.js';
 import { ao } from 'three/examples/jsm/tsl/display/GTAONode.js';
 
+import { musicPlayer } from './audio/musicPlayer';
 import { soundManager } from './audio/soundManager';
 import { createRTSCamera } from './controls/rtsCamera';
 import { type MapEntry, MAPS as SAVED_MAPS, getDraftEntry } from './maps';
@@ -566,6 +567,7 @@ async function bootstrap() {
 
     let lastAttackAlert = -Infinity;
     const onAttacked = (team: UnitTeam, x: number, z: number) => {
+      if (team === PLAYER_TEAM || isSeen(x, z)) musicPlayer.reportHit();
       // Only fights at home are worth a warning, not the ones the player went looking for
       if (team !== PLAYER_TEAM || ais.size === 0 || !isWithin(keepDropoffPos, x, z, 50)) return;
       const now = performance.now();
@@ -687,6 +689,7 @@ async function bootstrap() {
       effects,
     };
 
+    musicPlayer.reset();
     refreshEconomyUI();
 
     applyTerrainStyle(activeTerrainStyle);
@@ -817,6 +820,14 @@ async function bootstrap() {
     soundManager.setEnabled(audioToggle.checked);
     if (audioToggle.checked) soundManager.playUI('uiClick');
   });
+
+  const musicToggle = document.getElementById('toggle-music') as HTMLInputElement;
+  musicToggle.checked = musicPlayer.isEnabled();
+  musicToggle.addEventListener('change', () => musicPlayer.setEnabled(musicToggle.checked));
+
+  const musicVolume = document.getElementById('music-volume') as HTMLInputElement;
+  musicVolume.value = String(Math.round(musicPlayer.getVolume() * 100));
+  musicVolume.addEventListener('input', () => musicPlayer.setVolume(Number(musicVolume.value) / 100));
 
   const aiToggle = document.getElementById('toggle-ai') as HTMLInputElement;
   aiToggle.addEventListener('change', () => {
@@ -1206,6 +1217,7 @@ async function bootstrap() {
     atmosphere.update(dt, elapsed, camera.position, camTarget, rtsCamera.getDistance());
 
     const cur = atmosphere.current;
+    musicPlayer.setNightFactor(cur.nightFactor);
     renderer.toneMappingExposure = cur.exposure;
     scene.environmentIntensity = 0.14 * (1 - cur.nightFactor * 0.45);
     const wantBloom = bloomEnabled && cur.bloomStrength > 0.005;
