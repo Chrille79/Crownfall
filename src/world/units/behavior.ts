@@ -13,7 +13,15 @@ export function createUnitBehavior(
   world: UnitWorld,
   { switchUnitAnim }: UnitFactory,
   { moveUnitStep, stopMoving }: UnitMovement,
-  { assignUnitAttackUnit, fightBuilding, fightUnit, findFoeToEngage, lookForFight }: UnitCombat,
+  {
+    assignUnitAttackBuilding,
+    assignUnitAttackUnit,
+    fightBuilding,
+    fightUnit,
+    findFoeToEngage,
+    findNearestAttackableBuilding,
+    lookForFight,
+  }: UnitCombat,
   { pickUpLog, repickStandPoint, work }: UnitGathering,
   { heal, holdBehindFight, lookForPatient }: UnitHealing
 ) {
@@ -65,6 +73,7 @@ export function createUnitBehavior(
 
       if (u.task === 'walk' && u.pathQueue.length === 0 && u.stuckTimer > 0.35 && dist < unitRadNow * 5.0) {
         stopMoving(u);
+        u.attackMoveGoal = null;
         u.task = 'idle';
         switchUnitAnim(u, 'idle');
       } else if (u.task === 'carrying' && u.stuckTimer > 0.55 && dist < 4.2) {
@@ -94,10 +103,20 @@ export function createUnitBehavior(
           u.unitType !== 'worker' ? SOLDIER_SPEED : u.carryingKind ? CARRY_SPEED : WALK_SPEED;
         moveUnitStep(u, u.moveTarget.x, u.moveTarget.z, spd, dt);
 
-        // Soldiers walking past an enemy auto-engage if very close (< 9m)!
-        if (u.task === 'walk' && u.unitType !== 'worker' && u.unitType !== 'priest') {
-          const bumpEnemy = findFoeToEngage(u, 8.5);
-          if (bumpEnemy) assignUnitAttackUnit(u, bumpEnemy);
+        // Attack-Move aggressively engages all enemies & buildings along the route; normal walk only reacts at close bump range!
+        if (u.task === 'walk' && u.unitType !== 'priest') {
+          if (u.attackMoveGoal) {
+            const foe = findFoeToEngage(u, 17.5);
+            if (foe) {
+              assignUnitAttackUnit(u, foe);
+            } else if (u.unitType !== 'worker') {
+              const bldg = findNearestAttackableBuilding(u, 15.5);
+              if (bldg) assignUnitAttackBuilding(u, bldg);
+            }
+          } else if (u.unitType !== 'worker') {
+            const bumpEnemy = findFoeToEngage(u, 5.5);
+            if (bumpEnemy) assignUnitAttackUnit(u, bumpEnemy);
+          }
         }
       }
       return true;
@@ -113,6 +132,7 @@ export function createUnitBehavior(
       );
       return true;
     }
+    if (u.task === 'walk') u.attackMoveGoal = null;
     return false;
   };
 

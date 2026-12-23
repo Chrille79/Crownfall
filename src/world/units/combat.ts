@@ -183,9 +183,15 @@ export function createUnitCombat(
     Math.hypot(foe.pos.x - u.pos.x, foe.pos.z - u.pos.z) <= u.attackRange ||
     nav.isReachable(u.pos.x, u.pos.z, foe.pos.x, foe.pos.z);
 
-  // Fight is over: soldiers resume their move order / guard post, everyone else stays put
+  // Fight is over: resume Attack-Move march if active, else return to guard post or stay put
   const endCombat = (u: GameUnit) => {
     clearUnitTargets(u);
+    if (u.attackMoveGoal) {
+      u.task = 'walk';
+      assignUnitPath(u, u.attackMoveGoal.x, u.attackMoveGoal.z);
+      switchUnitAnim(u, u.unitType === 'worker' ? 'walk' : 'run');
+      return;
+    }
     u.task = 'idle';
     if (u.guardPos && u.unitType !== 'worker') assignUnitPath(u, u.guardPos.x, u.guardPos.z);
     else stopMoving(u);
@@ -424,6 +430,7 @@ export function createUnitCombat(
   return {
     assignUnitAttackUnit,
     assignUnitAttackBuilding,
+    findNearestAttackableBuilding,
     findNearestEnemyUnit,
     findFoeToEngage,
     lookForFight,

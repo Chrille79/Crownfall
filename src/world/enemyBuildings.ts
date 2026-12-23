@@ -25,6 +25,7 @@ export interface EnemyBuilding {
   bountyGold: number;
   foodBonus: number; // Food capacity the owner loses if it falls
   trains: UnitType | null; // Set once the building is finished
+  rallyPoint: { x: number; z: number } | null; // Where newly trained units march / gather
   hidden: boolean; // Built out of the player's sight and not discovered yet
 }
 
@@ -90,6 +91,7 @@ export function createEnemyBuildingsManager(bank: AssetBank): EnemyBuildingsMana
         bountyGold: params.bountyGold ?? (params.isKeep ? 150 : 40),
         foodBonus: params.foodBonus ?? 0,
         trains: params.trains ?? null,
+        rallyPoint: null,
         hidden: params.hidden ?? false,
       };
       buildings.push(b);

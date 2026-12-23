@@ -17,7 +17,7 @@ export function createUnitCommands(
   { switchUnitAnim, syncCarriedVisuals }: UnitFactory,
   { showPing }: UnitEffects,
   { getSelectedUnits, refreshSelectionRings }: UnitSelection,
-  { clearUnitTargets, orderMove, stopMoving }: UnitMovement,
+  { clearUnitTargets, orderAttackMove, orderMove, stopMoving }: UnitMovement,
   { assignUnitAttackBuilding, assignUnitAttackUnit, findNearestEnemyUnit }: UnitCombat,
   {
     assignNextByRole,
@@ -246,8 +246,18 @@ export function createUnitCommands(
     }
 
     // 6. Open ground -> Hex A* Move order in clean non-overlapping RTS formation!
-    showPing('#6ee7b7', clampedX, ty + 0.18, clampedZ);
-    soundManager.playUI('orderMove');
+    issueFormationMove(targets, clampedX, clampedZ, false);
+  };
+
+  const issueFormationMove = (
+    targets: GameUnit[],
+    clampedX: number,
+    clampedZ: number,
+    isAttackMove: boolean
+  ) => {
+    const ty = Math.max(WATER_Y + 0.1, map.getTerrainHeight(clampedX, clampedZ));
+    showPing(isAttackMove ? '#ef4444' : '#6ee7b7', clampedX, ty + 0.18, clampedZ);
+    soundManager.playUI(isAttackMove ? 'orderAttack' : 'orderMove');
     const spacing = Math.max(2.15, getUnitRadius() * 2.55);
     const cols = Math.ceil(Math.sqrt(targets.length));
     const rows = Math.ceil(targets.length / cols);
@@ -267,8 +277,94 @@ export function createUnitCommands(
       slots.sort((a, b) => Math.hypot(b.x - fromX, b.z - fromZ) - Math.hypot(a.x - fromX, a.z - fromZ));
       targets.sort((a, b) => Number(a.unitType === 'priest') - Number(b.unitType === 'priest'));
     }
-    targets.forEach((u, i) => orderMove(u, slots[i].x, slots[i].z));
+    targets.forEach((u, i) => {
+      if (isAttackMove && u.unitType !== 'priest') orderAttackMove(u, slots[i].x, slots[i].z);
+      else orderMove(u, slots[i].x, slots[i].z);
+    });
   };
 
-  return { getMode: () => activeMode, setMode, commandOrSelectAt };
+  /** Attack-Move (A + click): fight any enemy unit or building encountered on the way to (x, z). */
+  const orderAttackMoveAt = (x: number, z: number, fowQuery?: FowQuery) => {
+    const targets = getSelectedUnits();
+    if (targets.length === 0) return;
+    const clampedX = Math.max(-map.halfMap + 4, Math.min(map.halfMap - 4, x));
+    const clampedZ = Math.max(-map.halfMap + 4, Math.min(map.halfMap - 4, z));
+
+    const clickedEnemy = findNearestEnemyUnit(
+      clampedX,
+      clampedZ,
+      PLAYER_TEAM,
+      2.8 * world.scaleMultiplier,
+      (foe) => !fowQuery || fowQuery(foe.pos.x, foe.pos.z).visible > 0.35
+    );
+    if (clickedEnemy) {
+      showPing('#ef4444', clickedEnemy.pos.x, clickedEnemy.pos.y + 0.25, clickedEnemy.pos.z);
+      soundManager.playUI('orderAttack');
+      for (const u of targets) {
+        u.attackMoveGoal = null;
+        u.guardPos = null;
+        if (u.unitType === 'priest') followToFight(u, clickedEnemy.pos.x, clickedEnemy.pos.z);
+        else assignUnitAttackUnit(u, clickedEnemy);
+      }
+      return;
+    }
+
+    const clickedBuilding = enemyBuildings.findAtPoint(
+      clampedX,
+      clampedZ,
+      1.8,
+      (b) => b.team !== PLAYER_TEAM && !b.hidden && (!fowQuery || fowQuery(b.x, b.z).explored > 0.35)
+    );
+    if (clickedBuilding) {
+      showPing('#ef4444', clickedBuilding.x, clickedBuilding.y + 0.25, clickedBuilding.z);
+      soundManager.playUI('orderAttack');
+      for (const u of targets) {
+        u.attackMoveGoal = null;
+        if (u.unitType === 'priest') followToFight(u, clickedBuilding.x, clickedBuilding.z);
+        else if (assignUnitAttackBuilding(u, clickedBuilding)) u.guardPos = null;
+        else orderAttackMove(u, clickedBuilding.x, clickedBuilding.z);
+      }
+      return;
+    }
+
+    issueFormationMove(targets, clampedX, clampedZ, true);
+  };
+
+  /** Dispatches a newly trained unit to its building's rally point (auto-gathers for workers!). */
+  const dispatchRallyOrder = (u: GameUnit, x: number, z: number) => {
+    const clampedX = Math.max(-map.halfMap + 4, Math.min(map.halfMap - 4, x));
+    const clampedZ = Math.max(-map.halfMap + 4, Math.min(map.halfMap - 4, z));
+    if (u.unitType === 'worker') {
+      const nearSite = baseOf(u.team).construction.findNearestIncompleteSite(clampedX, clampedZ);
+      if (nearSite && Math.hypot(nearSite.x - clampedX, nearSite.z - clampedZ) < 4.5) {
+        if (assignUnitToBuildSite(u, nearSite)) return;
+      }
+      const nearMine = economyNodes.findNearestGoldMine(clampedX, clampedZ, 6.5);
+      if (nearMine && assignUnitToGold(u, nearMine)) return;
+      const nearStone = economyNodes.findNearestStone(clampedX, clampedZ, 4.8);
+      if (nearStone && assignUnitToStone(u, nearStone)) return;
+      const ty = Math.max(WATER_Y + 0.1, map.getTerrainHeight(clampedX, clampedZ));
+      const nearTree = treeManager.findNearestStandingTree(
+        clampedX,
+        clampedZ,
+        u.id,
+        8.0,
+        ty,
+        false,
+        (cand) => canReachTree(u, cand)
+      );
+      if (nearTree && Math.hypot(nearTree.x - clampedX, nearTree.z - clampedZ) < 5.5) {
+        if (assignUnitToTree(u, nearTree)) return;
+      }
+      orderMove(u, clampedX, clampedZ);
+      return;
+    }
+    const jx = (Math.random() - 0.5) * 2.8;
+    const jz = (Math.random() - 0.5) * 2.8;
+    const gx = Math.max(-map.halfMap + 4, Math.min(map.halfMap - 4, clampedX + jx));
+    const gz = Math.max(-map.halfMap + 4, Math.min(map.halfMap - 4, clampedZ + jz));
+    orderMove(u, gx, gz);
+  };
+
+  return { getMode: () => activeMode, setMode, commandOrSelectAt, orderAttackMoveAt, dispatchRallyOrder };
 }

@@ -99,6 +99,17 @@ export function createUnitMovement(world: UnitWorld, { switchUnitAnim, syncCarri
 
   const orderMove = (u: GameUnit, x: number, z: number) => {
     clearUnitTargets(u);
+    u.attackMoveGoal = null;
+    u.task = 'walk';
+    u.guardPos = { x, z };
+    syncCarriedVisuals(u);
+    assignUnitPath(u, x, z);
+    switchUnitAnim(u, u.unitType === 'worker' ? 'walk' : 'run');
+  };
+
+  const orderAttackMove = (u: GameUnit, x: number, z: number) => {
+    clearUnitTargets(u);
+    u.attackMoveGoal = { x, z };
     u.task = 'walk';
     u.guardPos = { x, z };
     syncCarriedVisuals(u);
@@ -162,6 +173,7 @@ export function createUnitMovement(world: UnitWorld, { switchUnitAnim, syncCarri
     findStandPoint,
     clearUnitTargets,
     orderMove,
+    orderAttackMove,
     faceToward,
     moveUnitStep,
     followPath,

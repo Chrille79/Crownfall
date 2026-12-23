@@ -31,6 +31,7 @@ import {
   REQUIRED_ASSETS,
 } from './world/propsAndBuildings';
 import { MAX_TRAINING_QUEUE } from './world/gameRules';
+import { WATER_Y } from './world/mapData';
 import { teamModels } from './world/mapProps';
 import { PLAYER_TEAM, TEAMS, TEAM_INFO, type UnitTeam } from './world/teams';
 import { TerrainResult, buildTerrain } from './world/terrain';
@@ -38,6 +39,7 @@ import { SharedWorldUniforms, createSharedWorldUniforms } from './world/tslShade
 import { type TrainingQueue, type TrainingSystem, createTrainingSystem } from './world/training';
 import { InteractiveTreeManager } from './world/treeManager';
 import {
+  type GameUnit,
   ResourceKind,
   STARTING_RESOURCES,
   TeamBase,
@@ -116,6 +118,8 @@ async function bootstrap() {
   const victoryTextEl = document.getElementById('victory-text') as HTMLParagraphElement;
   const placementBannerEl = document.getElementById('placement-banner') as HTMLDivElement;
   const armyCountBtn = document.getElementById('btn-select-army') as HTMLButtonElement;
+  const attackMoveBtn = document.getElementById('btn-attack-move') as HTMLButtonElement;
+  const controlGroupsBarEl = document.getElementById('control-groups-bar') as HTMLDivElement;
   const cmdPanelBuild = document.getElementById('cmd-panel-build') as HTMLDivElement;
   const cmdPanelTrain = document.getElementById('cmd-panel-train') as HTMLDivElement;
   const cmdTabs = document.querySelectorAll<HTMLButtonElement>('.cmd-tab[data-cmd-tab]');
@@ -203,12 +207,134 @@ async function bootstrap() {
       const bp = BUILDING_BLUEPRINTS[placingKind];
       placementBannerEl.textContent = `Placerar ${bp.name} — Vänsterklick: Bygg · Högerklick / Esc: Avbryt`;
       placementBannerEl.classList.remove('hidden');
+    } else if (attackMoveMode) {
+      placementBannerEl.textContent = '⚔️ Attack-Move — Vänsterklick: Marschera & anfall längs vägen · Högerklick / Esc: Avbryt';
+      placementBannerEl.classList.remove('hidden');
     } else {
       placementBannerEl.classList.add('hidden');
     }
+    attackMoveBtn.classList.toggle('active', attackMoveMode);
+    attackMoveBtn.disabled = !activeRuntime || activeRuntime.units.getSelectedCount() === 0;
+    renderControlGroupsBar();
   };
 
-  // ---- Training queues. With a building selected the panel is about that one, otherwise about all of them.
+  // ---- Attack-Move targeting state & Control Groups (1..5)
+  let attackMoveMode = false;
+  const setAttackMoveMode = (on: boolean) => {
+    if (on && (!activeRuntime || activeRuntime.units.getSelectedCount() === 0)) on = false;
+    attackMoveMode = on;
+    if (on) activeRuntime?.construction.cancelPlacement();
+    canvas.style.cursor = on ? 'crosshair' : '';
+    refreshEconomyUI();
+  };
+
+  interface ControlGroupEntry {
+    units: GameUnit[];
+    building: EnemyBuilding | null;
+  }
+  const controlGroups: (ControlGroupEntry | null)[] = [null, null, null, null, null];
+  let activeControlGroupIdx = -1;
+  let lastGroupTapIdx = -1;
+  let lastGroupTapAt = 0;
+
+  const pruneControlGroup = (idx: number): ControlGroupEntry | null => {
+    const g = controlGroups[idx];
+    if (!g) return null;
+    g.units = g.units.filter((u) => u.alive);
+    if (g.building && g.building.destroyed) g.building = null;
+    if (g.units.length === 0 && !g.building) {
+      controlGroups[idx] = null;
+      return null;
+    }
+    return g;
+  };
+
+  const assignControlGroup = (idx: number) => {
+    if (!activeRuntime) return;
+    const selUnits = activeRuntime.units.getSelectedUnits();
+    if (selUnits.length > 0) {
+      controlGroups[idx] = { units: [...selUnits], building: null };
+      activeControlGroupIdx = idx;
+      soundManager.playUI('uiClick');
+      renderControlGroupsBar();
+      return;
+    }
+    if (selectedBuilding && !selectedBuilding.destroyed) {
+      controlGroups[idx] = { units: [], building: selectedBuilding };
+      activeControlGroupIdx = idx;
+      soundManager.playUI('uiClick');
+      renderControlGroupsBar();
+    }
+  };
+
+  const recallControlGroup = (idx: number, forceFocus = false): boolean => {
+    if (!activeRuntime) return false;
+    const g = pruneControlGroup(idx);
+    if (!g) return false;
+    const now = performance.now();
+    const isDoubleTap = forceFocus || (lastGroupTapIdx === idx && now - lastGroupTapAt < 380);
+    lastGroupTapIdx = idx;
+    lastGroupTapAt = now;
+    activeControlGroupIdx = idx;
+    setAttackMoveMode(false);
+
+    if (g.units.length > 0) {
+      selectBuilding(null);
+      activeRuntime.units.selectUnitSet(g.units);
+      if (isDoubleTap) {
+        const cx = g.units.reduce((s, u) => s + u.pos.x, 0) / g.units.length;
+        const cz = g.units.reduce((s, u) => s + u.pos.z, 0) / g.units.length;
+        rtsCamera.panToWorld(cx, cz);
+      }
+      renderControlGroupsBar();
+      return true;
+    }
+    if (g.building) {
+      selectBuilding(g.building);
+      if (isDoubleTap) rtsCamera.panToWorld(g.building.x, g.building.z);
+      renderControlGroupsBar();
+      return true;
+    }
+    return false;
+  };
+
+  const renderControlGroupsBar = () => {
+    controlGroupsBarEl.innerHTML = '';
+    let any = false;
+    for (let i = 0; i < controlGroups.length; i++) {
+      const g = pruneControlGroup(i);
+      if (!g) continue;
+      any = true;
+      const btn = document.createElement('button');
+      btn.className = `cg-pill${activeControlGroupIdx === i ? ' active' : ''}`;
+      let icon = '⚔️';
+      let countLabel = `${g.units.length}`;
+      if (g.building) {
+        icon = g.building.isKeep ? '🏰' : '🏛️';
+        countLabel = g.building.name;
+      } else if (g.units.every((u) => u.unitType === 'worker')) {
+        icon = '🪓';
+      } else if (g.units.every((u) => u.unitType === 'archer')) {
+        icon = '🏹';
+      } else if (g.units.every((u) => u.unitType === 'priest')) {
+        icon = '✨';
+      }
+      btn.innerHTML = `<span class="cg-key">${i + 1}</span><span>${icon} ${countLabel}</span>`;
+      btn.title = `Grupp ${i + 1} — Klicka: Välj · Dubbelklicka: Zooma · Högerklicka: Rensa`;
+      btn.addEventListener('click', () => recallControlGroup(i, false));
+      btn.addEventListener('dblclick', () => recallControlGroup(i, true));
+      btn.addEventListener('contextmenu', (ev) => {
+        ev.preventDefault();
+        controlGroups[i] = null;
+        if (activeControlGroupIdx === i) activeControlGroupIdx = -1;
+        renderControlGroupsBar();
+      });
+      controlGroupsBarEl.appendChild(btn);
+    }
+    controlGroupsBarEl.classList.toggle('hidden', !any);
+  };
+
+  // ---- Training queues & Rally Point 3D flag marker. With a building selected the panel is about that one.
   const TRAINED_IN: Record<UnitType, string> = { worker: 'Slottet', knight: 'en Kasern', archer: 'en Skyttebana', priest: 'en Kyrka' };
   let selectedBuilding: EnemyBuilding | null = null;
   const buildingRing = new THREE.Mesh(
@@ -217,17 +343,89 @@ async function bootstrap() {
   );
   buildingRing.visible = false;
 
+  const rallyVisualGroup = new THREE.Group();
+  rallyVisualGroup.visible = false;
+  const rallyRing = new THREE.Mesh(
+    new THREE.RingGeometry(0.55, 0.82, 24).rotateX(-Math.PI / 2),
+    new THREE.MeshBasicMaterial({
+      color: '#38bdf8',
+      transparent: true,
+      opacity: 0.88,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      toneMapped: false,
+    })
+  );
+  rallyRing.renderOrder = 6;
+  rallyVisualGroup.add(rallyRing);
+  let rallyFlagMesh: THREE.Object3D | null = null;
+  const rallyLineGeom = new THREE.BufferGeometry().setFromPoints([
+    new THREE.Vector3(),
+    new THREE.Vector3(),
+  ]);
+  const rallyLineMat = new THREE.LineBasicMaterial({
+    color: '#38bdf8',
+    transparent: true,
+    opacity: 0.65,
+    depthWrite: false,
+  });
+  const rallyLine = new THREE.Line(rallyLineGeom, rallyLineMat);
+  rallyLine.frustumCulled = false;
+  rallyLine.renderOrder = 6;
+  rallyVisualGroup.add(rallyLine);
+
+  const MAX_RALLY_DIST = 34;
+  const rallyRangeRing = new THREE.Mesh(
+    new THREE.RingGeometry(MAX_RALLY_DIST - 0.22, MAX_RALLY_DIST, 64).rotateX(-Math.PI / 2),
+    new THREE.MeshBasicMaterial({
+      color: '#38bdf8',
+      transparent: true,
+      opacity: 0.18,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      toneMapped: false,
+    })
+  );
+  rallyRangeRing.visible = false;
+  rallyRangeRing.renderOrder = 4;
+
+  const syncRallyVisual = () => {
+    const showRange = Boolean(activeRuntime && selectedBuilding && selectedBuilding.trains);
+    rallyRangeRing.visible = showRange;
+    if (showRange && selectedBuilding) {
+      rallyRangeRing.position.set(selectedBuilding.x, selectedBuilding.y + 0.16, selectedBuilding.z);
+    }
+    if (!activeRuntime || !selectedBuilding || !selectedBuilding.trains || !selectedBuilding.rallyPoint) {
+      rallyVisualGroup.visible = false;
+      return;
+    }
+    const rp = selectedBuilding.rallyPoint;
+    const ry = Math.max(WATER_Y + 0.1, activeRuntime.map.getTerrainHeight(rp.x, rp.z));
+    rallyRing.position.set(rp.x, ry + 0.14, rp.z);
+    if (rallyFlagMesh) rallyFlagMesh.position.set(rp.x, ry - 0.05, rp.z);
+    const posAttr = rallyLineGeom.attributes.position as THREE.BufferAttribute;
+    posAttr.setXYZ(0, selectedBuilding.x, selectedBuilding.y + 1.2, selectedBuilding.z);
+    posAttr.setXYZ(1, rp.x, ry + 0.35, rp.z);
+    posAttr.needsUpdate = true;
+    rallyVisualGroup.visible = true;
+  };
+
   const selectBuilding = (b: EnemyBuilding | null) => {
-    if (selectedBuilding === b) return;
+    if (selectedBuilding === b) {
+      syncRallyVisual();
+      return;
+    }
     selectedBuilding = b;
     buildingRing.visible = b !== null;
     if (b) {
+      setAttackMoveMode(false);
       buildingRing.position.set(b.x, b.y + 0.14, b.z);
       buildingRing.scale.setScalar(b.radius + 1.2);
       activeRuntime?.units.selectOnly(null);
       if (b.trains !== null) setCommandTab('train');
       soundManager.playUI('uiClick');
     }
+    syncRallyVisual();
     refreshEconomyUI();
   };
 
@@ -364,6 +562,8 @@ async function bootstrap() {
 
   const scene = new THREE.Scene();
   scene.add(buildingRing);
+  scene.add(rallyRangeRing);
+  scene.add(rallyVisualGroup);
 
   const pmrem = new THREE.PMREMGenerator(renderer);
   const envTex = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
@@ -373,7 +573,12 @@ async function bootstrap() {
 
   const camera = new THREE.PerspectiveCamera(44, window.innerWidth / window.innerHeight, 0.5, 1250);
   let activeRuntime: ActiveMapRuntime | null = null;
-  const rtsCamera = createRTSCamera(camera, canvas, () => !activeRuntime?.construction.isPlacing());
+  const rtsCamera = createRTSCamera(
+    camera,
+    canvas,
+    () => !activeRuntime?.construction.isPlacing() && !attackMoveMode,
+    () => (activeRuntime?.units.getSelectedCount() ?? 0) > 0 || attackMoveMode
+  );
 
   // Shared live TSL shader uniforms & persistent FoW texture synchronized across terrain, buildings, foliage, water & units
   const sharedUniforms: SharedWorldUniforms = createSharedWorldUniforms();
@@ -402,6 +607,15 @@ async function bootstrap() {
     loadingStatus.textContent = `Laddar KayKit-modeller (${loaded}/${total})…`;
   });
 
+  // Mount crisp KayKit blue banner flag for per-building Rally Points
+  try {
+    rallyFlagMesh = assetBank.clone('decoration/props/flag_blue.gltf');
+    rallyFlagMesh.scale.setScalar(3.6);
+    rallyVisualGroup.add(rallyFlagMesh);
+  } catch {
+    // Fallback: glowing cyan ground ring + line still renders cleanly
+  }
+
   // 4. Shared UI State
   let activeTerrainStyle: 'custom' | 'kaykit' = 'custom';
   let fowEnabled = true;
@@ -411,6 +625,8 @@ async function bootstrap() {
   const unitButtons = document.querySelectorAll<HTMLButtonElement>('#unit-buttons .cam-btn');
   const syncSelectionUI = (selCount: number, totalCount: number) => {
     workerLabelEl.textContent = `Enheter (${selCount}/${totalCount} valda)`;
+    if (selCount === 0 && attackMoveMode) setAttackMoveMode(false);
+    attackMoveBtn.disabled = selCount === 0;
   };
 
   const applyTerrainStyle = (style: 'custom' | 'kaykit') => {
@@ -442,6 +658,10 @@ async function bootstrap() {
     const map = entry.load();
 
     // Dispose previous map cleanly
+    setAttackMoveMode(false);
+    controlGroups.fill(null);
+    activeControlGroupIdx = -1;
+    renderControlGroupsBar();
     selectBuilding(null);
     if (activeRuntime) {
       scene.remove(activeRuntime.root);
@@ -921,6 +1141,11 @@ async function bootstrap() {
     });
   });
 
+  attackMoveBtn.addEventListener('click', () => {
+    setAttackMoveMode(!attackMoveMode);
+    soundManager.playUI('uiClick');
+  });
+
   armyCountBtn.addEventListener('click', () => {
     selectBuilding(null);
     activeRuntime?.units.selectArmy();
@@ -1118,6 +1343,23 @@ async function bootstrap() {
       return;
     }
 
+    if (attackMoveMode) {
+      if (btn === 2) {
+        setAttackMoveMode(false);
+        return;
+      }
+      const pt = raycastTerrain(e.clientX, e.clientY);
+      if (pt) {
+        activeRuntime.units.orderAttackMoveAt(
+          pt.x,
+          pt.z,
+          activeRuntime.fogOfWar.isEnabled() ? activeRuntime.fogOfWar.getVisibilityAt : undefined
+        );
+      }
+      setAttackMoveMode(false);
+      return;
+    }
+
     const pt = raycastTerrain(e.clientX, e.clientY);
     if (!pt) return;
 
@@ -1125,6 +1367,8 @@ async function bootstrap() {
       // 1. Left-click on friendly unit -> select it (Ctrl+Left-click toggles multi-select!)
       if (activeRuntime.units.selectUnitAt(pt.x, pt.z, wasCtrl)) {
         selectBuilding(null);
+        activeControlGroupIdx = -1;
+        renderControlGroupsBar();
         return;
       }
 
@@ -1139,14 +1383,54 @@ async function bootstrap() {
             (b) => b.team === PLAYER_TEAM && !b.destroyed
           );
         if (hitFriendlyBldg) {
+          activeControlGroupIdx = -1;
           selectBuilding(hitFriendlyBldg);
           return;
         }
 
         // 3. Left-click on empty ground -> clear all selection!
+        activeControlGroupIdx = -1;
         selectBuilding(null);
         activeRuntime.units.clearSelection();
+        renderControlGroupsBar();
       }
+      return;
+    }
+
+    // Right-click while a production building is selected -> set its Rally Point (within 34m & explored ground!)
+    if (selectedBuilding && selectedBuilding.trains !== null && activeRuntime.units.getSelectedCount() === 0) {
+      const rx = Math.max(-activeRuntime.map.halfMap + 4, Math.min(activeRuntime.map.halfMap - 4, pt.x));
+      const rz = Math.max(-activeRuntime.map.halfMap + 4, Math.min(activeRuntime.map.halfMap - 4, pt.z));
+      const rallyDist = Math.hypot(rx - selectedBuilding.x, rz - selectedBuilding.z);
+      const inUnexplored =
+        activeRuntime.fogOfWar.isEnabled() &&
+        activeRuntime.fogOfWar.getVisibilityAt(rx, rz).explored < 0.35;
+      if (rallyDist > MAX_RALLY_DIST) {
+        soundManager.playUI('uiClick');
+        spawnFloatingPopup(
+          `⚠️ För långt bort (max ${MAX_RALLY_DIST} m)`,
+          '#fca5a5',
+          new THREE.Vector3(rx, Math.max(WATER_Y + 0.5, pt.y + 2.2), rz)
+        );
+        return;
+      }
+      if (inUnexplored) {
+        soundManager.playUI('uiClick');
+        spawnFloatingPopup(
+          '⚠️ Måste vara utforskat område',
+          '#fca5a5',
+          new THREE.Vector3(rx, Math.max(WATER_Y + 0.5, pt.y + 2.2), rz)
+        );
+        return;
+      }
+      selectedBuilding.rallyPoint = { x: rx, z: rz };
+      syncRallyVisual();
+      soundManager.playUI('orderMove');
+      spawnFloatingPopup(
+        '🚩 Samlingspunkt',
+        '#7dd3fc',
+        new THREE.Vector3(rx, Math.max(WATER_Y + 0.5, pt.y + 2.2), rz)
+      );
       return;
     }
 
@@ -1167,35 +1451,59 @@ async function bootstrap() {
   });
   window.addEventListener('keyup', (e) => {
     if (e.key === 'Control' || e.key === 'Meta') {
-      if (canvas.style.cursor === 'crosshair') canvas.style.cursor = '';
+      if (!attackMoveMode && canvas.style.cursor === 'crosshair') canvas.style.cursor = '';
     }
   });
   window.addEventListener('blur', () => {
-    if (canvas.style.cursor === 'crosshair') canvas.style.cursor = '';
+    if (!attackMoveMode && canvas.style.cursor === 'crosshair') canvas.style.cursor = '';
   });
 
-  // Keyboard shortcuts 1-5 + Escape to cancel building placement
+  // Keyboard shortcuts: A (Attack-Move), Ctrl/Shift+1..5 (Assign Group), 1..5 (Recall Group / Camera fallback), Escape
   window.addEventListener('keydown', (e) => {
     if (!activeRuntime) return;
+    if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
     if (e.code === 'Escape') {
+      if (attackMoveMode) {
+        setAttackMoveMode(false);
+        return;
+      }
       activeRuntime.construction.cancelPlacement();
       selectBuilding(null);
       refreshEconomyUI();
       return;
     }
-    if (e.code === 'Digit5') {
-      const p = activeRuntime.units.getPrimaryPosition();
-      rtsCamera.focusPoint(p.x, p.y + 1.0, p.z, 15.0, activeRuntime.units.getPrimaryYaw() - 1.15, 0.46);
-      camButtonsWrap.querySelectorAll('.cam-btn').forEach((b) => b.classList.remove('active'));
+    if (e.code === 'KeyA' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      if (activeRuntime.units.getSelectedCount() > 0) {
+        e.preventDefault();
+        setAttackMoveMode(!attackMoveMode);
+        soundManager.playUI('uiClick');
+      }
       return;
     }
-    const idx = ['Digit1', 'Digit2', 'Digit3', 'Digit4'].indexOf(e.code);
-    if (idx >= 0 && activeRuntime.map.cameraPresets[idx]) {
-      const preset = activeRuntime.map.cameraPresets[idx];
-      rtsCamera.focusPreset(preset.id);
-      camButtonsWrap
-        .querySelectorAll<HTMLButtonElement>('.cam-btn')
-        .forEach((b) => b.classList.toggle('active', b.dataset.cam === preset.id));
+
+    const groupIdx = ['Digit1', 'Digit2', 'Digit3', 'Digit4', 'Digit5'].indexOf(e.code);
+    if (groupIdx >= 0) {
+      if (e.ctrlKey || e.shiftKey || e.metaKey) {
+        e.preventDefault();
+        assignControlGroup(groupIdx);
+        return;
+      }
+      if (recallControlGroup(groupIdx, false)) return;
+
+      // Fallback when group slot is empty: Digit1-4 camera presets, Digit5 focus unit
+      if (groupIdx === 4) {
+        const p = activeRuntime.units.getPrimaryPosition();
+        rtsCamera.focusPoint(p.x, p.y + 1.0, p.z, 15.0, activeRuntime.units.getPrimaryYaw() - 1.15, 0.46);
+        camButtonsWrap.querySelectorAll('.cam-btn').forEach((b) => b.classList.remove('active'));
+        return;
+      }
+      if (activeRuntime.map.cameraPresets[groupIdx]) {
+        const preset = activeRuntime.map.cameraPresets[groupIdx];
+        rtsCamera.focusPreset(preset.id);
+        camButtonsWrap
+          .querySelectorAll<HTMLButtonElement>('.cam-btn')
+          .forEach((b) => b.classList.toggle('active', b.dataset.cam === preset.id));
+      }
     }
   });
 

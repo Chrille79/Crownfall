@@ -73,6 +73,17 @@ export function createUnitSelection(world: UnitWorld) {
     refreshSelectionRings();
   };
 
+  const selectUnitSet = (list: GameUnit[]): boolean => {
+    const aliveSet = new Set(list.filter((u) => u.alive && u.team === PLAYER_TEAM));
+    if (aliveSet.size === 0) return false;
+    for (const u of units) {
+      if (u.team === PLAYER_TEAM) u.selected = aliveSet.has(u);
+    }
+    refreshSelectionRings();
+    soundManager.playUI('selectUnit');
+    return true;
+  };
+
   const selectUnitAt = (x: number, z: number, toggle = false): boolean => {
     let clickedUnit: GameUnit | null = null;
     let bestDist = 2.05 * world.scaleMultiplier;
@@ -135,6 +146,7 @@ export function createUnitSelection(world: UnitWorld) {
     selectArmy,
     clearSelection,
     selectOnly,
+    selectUnitSet,
     selectUnitAt,
     selectInScreenRect,
   };

@@ -221,9 +221,11 @@
       <div id="alert-banner" class="hidden" role="alert"></div>
 
       <section id="command-card">
+        <div id="control-groups-bar" class="hidden"></div>
         <div class="cmd-tabs">
           <button data-cmd-tab="build" class="cmd-tab active">🔨 Bygg</button>
           <button data-cmd-tab="train" class="cmd-tab">🏰 Träna</button>
+          <button id="btn-attack-move" class="cmd-tab cmd-amove-btn" title="Attack-Move (A): Vänsterklicka mål så slåss armén längs vägen">🎯 Anfall (A)</button>
           <button id="btn-idle-workers" class="cmd-tab cmd-idle-btn hidden" title="Hoppa till nästa arbetare utan jobb">💤 Lediga (0)</button>
           <button id="btn-select-army" class="cmd-tab cmd-army-btn" title="Markera alla Riddare, Bågskyttar & Präster">⚔️ Armé (0)</button>
         </div>
@@ -283,9 +285,11 @@
         <span>·</span>
         <span><b>Ctrl + Vänster</b>: Markera flera</span>
         <span>·</span>
-        <span><b>Högerklick</b>: Order</span>
+        <span><b>Högerklick</b>: Order / Rally</span>
         <span>·</span>
-        <span><b>Högerdrag</b> / Q·E: Rotera</span>
+        <span><b>A</b>: Attack-Move</span>
+        <span>·</span>
+        <span><b>Ctrl/Shift + 1–5</b>: Grupper</span>
       </div>
     </div>
     <script type="module" src="/src/main.ts"></script>

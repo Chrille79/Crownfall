@@ -83,7 +83,8 @@ export async function buildUnitSystem(deps: UnitSystemDeps): Promise<UnitSystem>
     const spot = findAssemblySpot(b, doorDist);
     const u = createUnitInstance(unitType, door.x, door.z, yaw, b.team, 'wood');
     u.selected = false;
-    if (spot) orderMove(u, spot.x, spot.z);
+    if (b.rallyPoint) commands.dispatchRallyOrder(u, b.rallyPoint.x, b.rallyPoint.z);
+    else if (spot) orderMove(u, spot.x, spot.z);
     refreshSelectionRings();
   };
 
@@ -131,6 +132,7 @@ export async function buildUnitSystem(deps: UnitSystemDeps): Promise<UnitSystem>
     getSelectedCount() {
       return units.filter((u) => u.alive && u.team === PLAYER_TEAM && u.selected).length;
     },
+    getSelectedUnits: selection.getSelectedUnits,
     getPrimaryPosition() {
       const sel = units.find((u) => u.alive && u.team === PLAYER_TEAM && u.selected);
       return (sel ?? units.find((u) => u.alive && u.team === PLAYER_TEAM))?.pos ?? baseOf(PLAYER_TEAM).keepDropoffPos;
@@ -152,10 +154,12 @@ export async function buildUnitSystem(deps: UnitSystemDeps): Promise<UnitSystem>
     selectArmy: selection.selectArmy,
     clearSelection: selection.clearSelection,
     selectOnly: selection.selectOnly,
+    selectUnitSet: selection.selectUnitSet,
     selectUnitAt: selection.selectUnitAt,
     selectInScreenRect: selection.selectInScreenRect,
     spawnUnit,
     assignWorkerToBuild: gathering.assignWorkerToBuild,
+    orderAttackMoveAt: commands.orderAttackMoveAt,
     commandOrSelectAt: commands.commandOrSelectAt,
     getHpBars(fowQuery) {
       const bars: HpBarDescriptor[] = [];

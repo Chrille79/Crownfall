@@ -116,6 +116,7 @@ export interface GameUnit {
   pathQueue: { x: number; z: number }[];
   startPos: THREE.Vector3;
   guardPos: { x: number; z: number } | null; // Where a soldier returns when a fight it picked itself is over
+  attackMoveGoal: { x: number; z: number } | null; // Active Attack-Move destination: fight enemies along the way!
   chasedUnit: GameUnit | null; // Foe the current path was calculated for
   chaseGoal: { x: number; z: number };
   repathTimer: number;
@@ -147,6 +148,7 @@ export interface UnitSystem {
   getArmyCount: () => number;
   getFoodUsed: (team?: UnitTeam) => number;
   getSelectedCount: () => number;
+  getSelectedUnits: () => GameUnit[];
   getPrimaryPosition: () => THREE.Vector3;
   getPrimaryYaw: () => number;
   getMode: () => WorkerCommandMode;
@@ -169,7 +171,10 @@ export interface UnitSystem {
   spawnUnit: (unitType: UnitType, building: EnemyBuilding) => void;
   /** Selects only `u`, or nobody. */
   selectOnly: (u: GameUnit | null) => void;
+  /** Selects all alive player units in `list` (used by control groups 1..5). */
+  selectUnitSet: (list: GameUnit[]) => boolean;
   assignWorkerToBuild: (site: ConstructionSite) => void;
+  orderAttackMoveAt: (x: number, z: number, fowQuery?: FowQuery) => void;
   commandOrSelectAt: (
     x: number,
     z: number,

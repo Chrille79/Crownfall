@@ -690,6 +690,74 @@ body,
   border-color: rgba(253, 230, 138, 0.4);
 }
 
+.cmd-amove-btn {
+  color: #fca5a5;
+  border-color: rgba(248, 113, 113, 0.35);
+}
+
+.cmd-amove-btn.active {
+  background: rgba(239, 68, 68, 0.28);
+  border-color: #f87171;
+  color: #fff;
+}
+
+/* Control Groups strip (Ctrl/Shift + 1..5) anchored 8px above Command Card regardless of card height */
+#control-groups-bar {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 16;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  pointer-events: auto;
+}
+
+#control-groups-bar.hidden {
+  display: none;
+}
+
+.cg-pill {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 9px;
+  border-radius: 7px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: var(--bg-glass);
+  color: var(--text-primary);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.cg-pill:hover {
+  background: var(--bg-glass-hover);
+  border-color: var(--border-gold-bright);
+}
+
+.cg-pill.active {
+  border-color: #facc15;
+  background: rgba(250, 204, 21, 0.18);
+}
+
+.cg-key {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.12);
+  color: #fde68a;
+  font-size: 10px;
+  font-weight: 700;
+}
+
 .cmd-idle-btn:not(.hidden) + .cmd-army-btn {
   margin-left: 0;
 }

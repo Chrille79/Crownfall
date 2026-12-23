@@ -442,6 +442,7 @@ export function createUnitFactory(world: UnitWorld) {
       pathQueue: [],
       startPos,
       guardPos: { x: startPos.x, z: startPos.z },
+      attackMoveGoal: null,
       chasedUnit: null,
       chaseGoal: { x: startPos.x, z: startPos.z },
       repathTimer: 0,

@@ -17,7 +17,8 @@ export interface RTSCameraController {
 export function createRTSCamera(
   camera: THREE.PerspectiveCamera,
   domElement: HTMLElement,
-  canLeftPan?: () => boolean
+  canLeftPan?: () => boolean,
+  suppressKeyA?: () => boolean
 ): RTSCameraController {
   let activePresets: MapCameraPreset[] = [];
   let panBound = { x: 54, z: 54 };
@@ -59,6 +60,7 @@ export function createRTSCamera(
 
   const onKeyDown = (e: KeyboardEvent) => {
     if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+    if (e.code === 'KeyA' && suppressKeyA?.()) return;
     keys.add(e.code);
   };
 
