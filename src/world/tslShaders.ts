@@ -16,9 +16,12 @@ import {
   mix,
   mod,
   mrt,
+  normalView,
   normalWorld,
+  normalize,
   output,
   positionLocal,
+  positionViewDirection,
   positionWorld,
   pow,
   select,
@@ -363,13 +366,33 @@ export function createWindPositionNode(shared: SharedWorldUniforms, windAmp: num
 export function applyCrownfallMaterialNodes(
   mat: THREE.MeshStandardNodeMaterial,
   shared: SharedWorldUniforms,
-  options?: { windSway?: boolean; windAmp?: number }
+  options?: {
+    windSway?: boolean;
+    windAmp?: number;
+    rimColor?: THREE.Color;
+    rimStrength?: number;
+    rimPower?: number;
+  }
 ): THREE.MeshStandardNodeMaterial {
   const cloudFactor = createCloudShadowNode(shared);
   mat.colorNode = vec4(materialColor.rgb.mul(cloudFactor), materialColor.a);
 
   if (options?.windSway) {
     mat.positionNode = createWindPositionNode(shared, options.windAmp ?? 0.065);
+  }
+
+  if (options?.rimColor && options?.rimStrength && options.rimStrength > 0) {
+    const rc = options.rimColor;
+    const rs = options.rimStrength;
+    const rp = options.rimPower ?? 2.6;
+    mat.emissiveNode = Fn(() => {
+      const nView = normalize(normalView);
+      const vDir = normalize(positionViewDirection);
+      const ndotv = clamp(dot(nView, vDir), 0.0, 1.0);
+      const fresnel = pow(max(float(1.0).sub(ndotv), 0.0001), float(rp));
+      const dayScale = clamp(float(1.0).sub(shared.uNightFactor.mul(0.52)), 0.38, 1.0);
+      return vec3(rc.r, rc.g, rc.b).mul(fresnel).mul(float(rs)).mul(dayScale);
+    })();
   }
 
   const fowOut = createCrownfallFowOutputNode(shared);

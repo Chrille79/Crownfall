@@ -138,6 +138,8 @@ export async function buildUnitSystem(deps: UnitSystemDeps): Promise<UnitSystem>
     },
     selectAll: selection.selectAll,
     selectArmy: selection.selectArmy,
+    clearSelection: selection.clearSelection,
+    selectUnitAt: selection.selectUnitAt,
     selectInScreenRect: selection.selectInScreenRect,
     spawnUnit,
     assignWorkerToBuild: gathering.assignWorkerToBuild,
