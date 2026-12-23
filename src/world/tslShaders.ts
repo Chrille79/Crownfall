@@ -4,6 +4,7 @@ import {
   If,
   abs,
   atan2,
+  attribute,
   clamp,
   cos,
   dot,
@@ -15,6 +16,7 @@ import {
   mix,
   mod,
   mrt,
+  normalWorld,
   output,
   positionLocal,
   positionWorld,
@@ -99,6 +101,82 @@ export function createCloudShadowNode(shared: SharedWorldUniforms) {
     const cloud = smoothstep(0.52, 0.84, n);
     return float(1.0).sub(cloud.mul(0.22).mul(shared.uCloudStrength));
   })();
+}
+
+// ============================================================================
+// PAINTERLY STYLIZED MEADOW & CLIFF DETAIL (World-Space TSL — Seamless across Hexes!)
+// ============================================================================
+export function createMeadowVariationNode() {
+  return Fn(() => {
+    const wp = positionWorld.xz;
+    // Broad ~26m sunlit golden glades vs lush deep forest-moss dales + ~10m painterly brush patches
+    const macro = tslNoise2(wp.mul(0.038).add(vec2(4.7, 9.2)));
+    const mid = tslNoise2(wp.mul(0.105).sub(vec2(11.3, 5.8)));
+    const detail = tslNoise2(wp.mul(0.28).add(vec2(23.1, 14.6)));
+
+    // Linear-space multipliers calibrated for #479938 (linear ~0.063, 0.319, 0.039) so the hue shift truly reads!
+    const warmSunlit = vec3(2.25, 1.28, 0.78); // Warm golden-olive sunlit glade (~#6aad32)
+    const lushMid = vec3(0.94, 0.96, 0.95);    // Rich emerald midtone (~#449435)
+    const coolMoss = vec3(0.48, 0.66, 0.96);   // Deep cool pine-moss hollow (~#317c38)
+
+    const blendField = macro.mul(0.72).add(mid.mul(0.28));
+    const t = smoothstep(0.24, 0.76, blendField);
+    const sweep1 = mix(coolMoss, lushMid, smoothstep(0.0, 0.52, t));
+    const sweep = mix(sweep1, warmSunlit, smoothstep(0.46, 1.0, t));
+    const brush = mix(float(0.90), float(1.12), detail);
+    return sweep.mul(brush);
+  })();
+}
+
+export function applyTerrainPainterlyNodes(
+  mat: THREE.MeshStandardNodeMaterial,
+  shared: SharedWorldUniforms
+): THREE.MeshStandardNodeMaterial {
+  applyCrownfallMaterialNodes(mat, shared);
+
+  const cloudFactor = createCloudShadowNode(shared);
+  const meadowTint = createMeadowVariationNode();
+
+  mat.colorNode = Fn(() => {
+    // Note: in Three.js WebGPU, setupDiffuseColor multiplies vertex attribute('color') AFTER colorNode!
+    // Read attribute('color') explicitly to tell grass vs stone/citadel, and return ONLY the tint multiplier!
+    const vCol = attribute('color', 'vec3');
+    const wp = positionWorld;
+    const ny = clamp(normalWorld.y, 0.0, 1.0);
+    const isTop = smoothstep(0.55, 0.82, ny);
+    const isGrass = smoothstep(1.08, 1.25, vCol.g.div(max(vCol.r, 0.001))).mul(
+      smoothstep(1.10, 1.30, vCol.g.div(max(vCol.b, 0.001)))
+    );
+
+    // 1. Flat tops: rich sunlit/emerald meadow variation on grass, subtle stone mottling on citadel/stone
+    const stoneNoise = tslNoise2(wp.xz.mul(0.24).add(vec2(19.4, 3.1)));
+    const stoneTint = mix(vec3(0.91, 0.92, 0.95), vec3(1.09, 1.07, 1.02), stoneNoise);
+    const topTint = mix(stoneTint, meadowTint, isGrass);
+
+    // 2. Cliff walls & slopes: crisp geological strata bands + mottled weathering + grounded base AO + wet waterline
+    const cliffNoise = tslNoise2(vec2(wp.x.add(wp.z).mul(0.24), wp.y.mul(0.7)));
+    const strata = sin(wp.y.mul(5.4).add(cliffNoise.mul(3.8))).mul(0.5).add(0.5);
+    const rockPattern = mix(float(0.72), float(1.22), strata.mul(0.58).add(cliffNoise.mul(0.42)));
+    const valleyContact = smoothstep(1.95, 2.75, wp.y);
+    const groundAO = mix(float(0.68), float(1.0), valleyContact);
+    const wetRock = smoothstep(1.45, 2.25, wp.y);
+    const wetTint = mix(vec3(0.66, 0.71, 0.76), vec3(1.0, 1.0, 1.0), wetRock);
+    const wallTint = vec3(rockPattern.mul(groundAO)).mul(wetTint);
+
+    const shaded = materialColor.rgb.mul(mix(wallTint, topTint, isTop)).mul(cloudFactor);
+    return vec4(shaded, materialColor.a);
+  })();
+
+  mat.roughnessNode = Fn(() => {
+    const wp = positionWorld;
+    const ny = clamp(normalWorld.y, 0.0, 1.0);
+    const n = tslNoise2(wp.xz.mul(0.18));
+    const wet = float(1.0).sub(smoothstep(1.5, 2.2, wp.y));
+    const baseRough = mix(float(0.66), float(0.78), smoothstep(0.55, 0.85, ny));
+    return clamp(baseRough.add(n.sub(0.5).mul(0.10)).sub(wet.mul(0.32)), 0.32, 0.92);
+  })();
+
+  return mat;
 }
 
 // ============================================================================
@@ -263,7 +341,9 @@ export function createCrownfallFowOutputNode(shared: SharedWorldUniforms) {
 export function createWindPositionNode(shared: SharedWorldUniforms, windAmp: number) {
   return Fn(() => {
     const pos = positionLocal.toVar();
-    const hFactor = pow(max(pos.y, 0.0), 1.45);
+    // Clamp base >= 0.0001 so WGSL pow(0, 1.45) never produces NaN on ground-level vertices!
+    const hSafe = max(pos.y, 0.0001);
+    const hFactor = select(pos.y.greaterThan(0.001), pow(hSafe, 1.45), float(0.0));
     const phase = positionWorld.x.mul(0.23).add(positionWorld.z.mul(0.19));
     const gust = sin(shared.uTime.mul(1.45).add(phase)).add(
       sin(shared.uTime.mul(2.8).add(phase.mul(1.7))).mul(0.45)

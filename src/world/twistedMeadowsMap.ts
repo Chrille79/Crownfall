@@ -1,5 +1,11 @@
-import * as THREE from 'three';
+import * as THREE from 'three/webgpu';
+import { materialColor, vec4 } from 'three/tsl';
 import { AssetBank, enhanceStylizedMaterial } from './assets';
+import {
+  applyCrownfallMaterialNodes,
+  createCloudShadowNode,
+  createMeadowVariationNode,
+} from './tslShaders';
 import {
   HEX_NEIGHBOR_DIRS,
   HEX_R,
@@ -798,7 +804,22 @@ export function buildTwistedMeadowsProps(
     mesh: blueLumberMill.obj,
   });
   const lumberDropoffPos = new THREE.Vector3(-66.0, blueLumberMill.y, 78.6);
-  placeModel('decoration/props/flag_blue.gltf', TM_BLUE_BASE.x + 3.5, TM_BLUE_BASE.z + 2.5, 4.5, 0.5, 1.2);
+  const blueFlag = placeModel('decoration/props/flag_blue.gltf', TM_BLUE_BASE.x + 3.5, TM_BLUE_BASE.z + 2.5, 4.5, 0.5, 1.2);
+  const applyFlagWind = (flagObj: THREE.Object3D) => {
+    flagObj.traverse((o) => {
+      if ((o as THREE.Mesh).isMesh) {
+        const m = o as THREE.Mesh;
+        if ((m.material as THREE.MeshStandardMaterial)?.isMeshStandardMaterial) {
+          m.material = enhanceStylizedMaterial(m.material as THREE.MeshStandardMaterial, sharedUniforms, {
+            windSway: true,
+            windAmp: 0.09,
+            roughness: 0.68,
+          });
+        }
+      }
+    });
+  };
+  applyFlagWind(blueFlag.obj);
   placeModel('decoration/props/resource_lumber.gltf', -61.8, 74.2, 3.4, 0.4, 2.0);
   placeModel('decoration/props/crate_A_big.gltf', -70.5, 75.5, 3.2, 0.9, 1.6);
 
@@ -919,7 +940,8 @@ export function buildTwistedMeadowsProps(
       0.02
     );
   }
-  placeModel('decoration/props/flag_red.gltf', TM_RED_BASE.x - 3.5, TM_RED_BASE.z - 2.5, 4.5, -2.5, 1.2);
+  const redFlag = placeModel('decoration/props/flag_red.gltf', TM_RED_BASE.x - 3.5, TM_RED_BASE.z - 2.5, 4.5, -2.5, 1.2);
+  applyFlagWind(redFlag.obj);
   torchAnchors.push(
     { pos: new THREE.Vector3(TM_RED_BASE.x - 1.5, redKeep.y + 0.1, TM_RED_BASE.z + 1.5), isCampfire: true, hasPointLight: true },
     { pos: new THREE.Vector3(48.5, redTowerW.y + 0.1, -63.0), hasPointLight: true },
@@ -1199,6 +1221,7 @@ export function buildTwistedMeadowsProps(
     const lilyCount = Math.min(28, waterHexes.length * 2);
     const inst = new THREE.InstancedMesh(lilyAsset.geometry, lilyAsset.material, lilyCount);
     inst.receiveShadow = true;
+    inst.frustumCulled = false;
     for (let i = 0; i < lilyCount; i++) {
       const c = waterHexes[Math.floor(rng() * waterHexes.length)];
       rockDummy.position.set(c.cx + (rng() - 0.5) * 2.2, WATER_Y + 0.04, c.cz + (rng() - 0.5) * 2.2);
@@ -1209,6 +1232,258 @@ export function buildTwistedMeadowsProps(
     }
     inst.instanceMatrix.needsUpdate = true;
     group.add(inst);
+  }
+
+  // ==========================================================================
+  // 5. LIVING MEADOW FLORA (Cohesive, Root-Blended Grass Clusters, Subtle Wildflowers & Reeds)
+  // ==========================================================================
+  // Helper: Soft, low, root-blended stylized grass tuft (blends seamlessly into ground without dark dots!)
+  const createStylizedGrassTuftGeom = () => {
+    const positions: number[] = [];
+    const normals: number[] = [];
+    const colors: number[] = [];
+    const indices: number[] = [];
+    // Root matches exact emerald ground (#469837) so tufts never read as dark speckles from RTS height!
+    const rootCol = new THREE.Color('#469837');
+    const tipCol = new THREE.Color('#74c947');
+    let v = 0;
+
+    const blades = [
+      { ang: 0.0, w: 0.22, h: 0.48, lean: 0.16, ox: 0.0, oz: 0.0 },
+      { ang: Math.PI / 3 + 0.14, w: 0.20, h: 0.40, lean: 0.17, ox: 0.12, oz: -0.08 },
+      { ang: (2 * Math.PI) / 3 - 0.10, w: 0.21, h: 0.44, lean: 0.15, ox: -0.10, oz: 0.09 },
+    ];
+    for (const b of blades) {
+      const c = Math.cos(b.ang);
+      const s = Math.sin(b.ang);
+      positions.push(b.ox - b.w * c, 0.0, b.oz - b.w * s);
+      positions.push(b.ox + b.w * c, 0.0, b.oz + b.w * s);
+      positions.push(b.ox + b.lean * s, b.h, b.oz - b.lean * c);
+      normals.push(0, 1, 0, 0, 1, 0, 0, 1, 0);
+      colors.push(
+        rootCol.r, rootCol.g, rootCol.b,
+        rootCol.r, rootCol.g, rootCol.b,
+        tipCol.r, tipCol.g, tipCol.b
+      );
+      indices.push(v, v + 1, v + 2);
+      v += 3;
+    }
+    const geom = new THREE.BufferGeometry();
+    geom.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    geom.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+    geom.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+    geom.setIndex(indices);
+    return geom;
+  };
+
+  // Helper: dainty low-poly meadow wildflower cluster (small subtle accents, never confetti!)
+  const createWildflowerClusterGeom = () => {
+    const positions: number[] = [];
+    const normals: number[] = [];
+    const indices: number[] = [];
+    let v = 0;
+
+    const heads = [
+      { ox: 0.0, oy: 0.34, oz: 0.0, r: 0.13 },
+      { ox: 0.18, oy: 0.28, oz: 0.12, r: 0.105 },
+      { ox: -0.15, oy: 0.30, oz: -0.11, r: 0.11 },
+    ];
+    for (const h of heads) {
+      const r = h.r;
+      positions.push(
+        h.ox, h.oy + r * 0.42, h.oz,
+        h.ox - r, h.oy, h.oz,
+        h.ox, h.oy, h.oz + r,
+        h.ox + r, h.oy, h.oz,
+        h.ox, h.oy, h.oz - r
+      );
+      for (let k = 0; k < 5; k++) normals.push(0, 1, 0);
+      indices.push(v, v + 1, v + 2, v, v + 2, v + 3, v, v + 3, v + 4, v, v + 4, v + 1);
+      v += 5;
+    }
+    const geom = new THREE.BufferGeometry();
+    geom.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    geom.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+    geom.setIndex(indices);
+    return geom;
+  };
+
+  const grassTransforms: { x: number; y: number; z: number; sx: number; sy: number; ry: number; col: THREE.Color }[] = [];
+  const flowerTransforms: { x: number; y: number; z: number; s: number; ry: number; col: THREE.Color }[] = [];
+  // Harmonious natural meadow palette (warm buttercup yellow + creamy white, no harsh neon confetti)
+  const flowerPalette = [
+    new THREE.Color('#f2d66b'), // Soft golden buttercup
+    new THREE.Color('#f2d66b'), // Weighted toward warm yellow
+    new THREE.Color('#f7f2df'), // Creamy daisy white
+    new THREE.Color('#f7f2df'),
+    new THREE.Color('#a8c9eb'), // Subtle rare meadow bluebell
+  ];
+
+  // Cluster grass naturally near trees, cliffs, ponds & cohesive sunlit pockets (leaving open meadows calm & clean!)
+  const isNearLandmarkEdge = (x: number, z: number): boolean => {
+    for (const p of TM_PONDS) {
+      const d = Math.hypot(x - p.x, z - p.z);
+      if (d < p.radius + 9.0) return true;
+    }
+    for (const r of TM_CENTER_RIDGES) {
+      const d = Math.hypot((x - r.x) / (r.rx + 7), (z - r.z) / (r.rz + 7));
+      if (d < 1.0) return true;
+    }
+    for (const g of allGroves) {
+      if (Math.hypot(x - g.x, z - g.z) < g.radius + 7.5) return true;
+    }
+    return false;
+  };
+
+  for (const cell of map.hexCells) {
+    if (cell.biome !== 'grass' && cell.biome !== 'earth_hill') continue;
+    if (!isClear(cell.cx, cell.cz, 0.2)) continue;
+
+    const patchNoise = noise2D(cell.cx * 0.065 + 1.3, cell.cz * 0.065 + 4.9);
+    const nearEdge = isNearLandmarkEdge(cell.cx, cell.cz);
+    // Dense cozy patches near forests/cliffs/ponds; sparse calm pockets out in open fields!
+    if (!nearEdge && patchNoise < 0.68) continue;
+    if (nearEdge && patchNoise < 0.42) continue;
+
+    // Group 2-3 tufts tightly together as one cohesive grass clump rather than scattered lone spikes
+    const clumpAng = rng() * Math.PI * 2;
+    const clumpRad = rng() * (HEX_R * 0.45);
+    const bx = cell.cx + Math.cos(clumpAng) * clumpRad;
+    const bz = cell.cz + Math.sin(clumpAng) * clumpRad;
+    if (isOnAnyRoad(bx, bz, 3.4) || !isClear(bx, bz, 0.2)) continue;
+
+    const subTufts = nearEdge && patchNoise > 0.6 ? 3 : 2;
+    for (let k = 0; k < subTufts; k++) {
+      const a = rng() * Math.PI * 2;
+      const r = 0.25 + rng() * 0.55;
+      const gx = bx + Math.cos(a) * r;
+      const gz = bz + Math.sin(a) * r;
+      if (isOnAnyRoad(gx, gz, 3.2)) continue;
+
+      const sx = 0.9 + rng() * 0.45;
+      const sy = 0.85 + rng() * 0.45;
+      const col = new THREE.Color('#ffffff').offsetHSL((rng() - 0.5) * 0.02, 0, (rng() - 0.5) * 0.05);
+      grassTransforms.push({ x: gx, y: cell.height, z: gz, sx, sy, ry: rng() * Math.PI * 2, col });
+    }
+
+    // Tasteful small wildflower accents tucked right inside lush grass clumps (never floating alone!)
+    if (nearEdge && patchNoise > 0.62 && rng() < 0.30) {
+      const fCol = flowerPalette[Math.floor(rng() * flowerPalette.length)];
+      flowerTransforms.push({
+        x: bx + (rng() - 0.5) * 0.45,
+        y: cell.height,
+        z: bz + (rng() - 0.5) * 0.45,
+        s: 0.85 + rng() * 0.35,
+        ry: rng() * Math.PI * 2,
+        col: fCol,
+      });
+    }
+  }
+
+  if (grassTransforms.length > 0) {
+    const grassGeom = createStylizedGrassTuftGeom();
+    const grassMat = new THREE.MeshStandardNodeMaterial({
+      color: 0xffffff,
+      vertexColors: true,
+      roughness: 0.78,
+      metalness: 0.02,
+      side: THREE.DoubleSide,
+    });
+    applyCrownfallMaterialNodes(grassMat, sharedUniforms, { windSway: true, windAmp: 0.14 });
+    const cloudFactor = createCloudShadowNode(sharedUniforms);
+    const meadowTint = createMeadowVariationNode();
+    grassMat.colorNode = vec4(materialColor.rgb.mul(meadowTint).mul(cloudFactor), materialColor.a);
+
+    const grassInst = new THREE.InstancedMesh(grassGeom, grassMat, grassTransforms.length);
+    grassInst.castShadow = false;
+    grassInst.receiveShadow = true;
+    grassInst.frustumCulled = false;
+    for (let i = 0; i < grassTransforms.length; i++) {
+      const g = grassTransforms[i];
+      rockDummy.position.set(g.x, g.y, g.z);
+      rockDummy.rotation.set(0, g.ry, 0);
+      rockDummy.scale.set(g.sx, g.sy, g.sx);
+      rockDummy.updateMatrix();
+      grassInst.setMatrixAt(i, rockDummy.matrix);
+      grassInst.setColorAt(i, g.col);
+    }
+    grassInst.instanceMatrix.needsUpdate = true;
+    if (grassInst.instanceColor) grassInst.instanceColor.needsUpdate = true;
+    group.add(grassInst);
+  }
+
+  if (flowerTransforms.length > 0) {
+    const flowerGeom = createWildflowerClusterGeom();
+    const flowerMat = new THREE.MeshStandardNodeMaterial({
+      color: 0xffffff,
+      roughness: 0.62,
+      metalness: 0.02,
+      side: THREE.DoubleSide,
+    });
+    applyCrownfallMaterialNodes(flowerMat, sharedUniforms, { windSway: true, windAmp: 0.11 });
+
+    const flowerInst = new THREE.InstancedMesh(flowerGeom, flowerMat, flowerTransforms.length);
+    flowerInst.castShadow = false;
+    flowerInst.receiveShadow = true;
+    flowerInst.frustumCulled = false;
+    for (let i = 0; i < flowerTransforms.length; i++) {
+      const f = flowerTransforms[i];
+      rockDummy.position.set(f.x, f.y, f.z);
+      rockDummy.rotation.set(0, f.ry, 0);
+      rockDummy.scale.setScalar(f.s);
+      rockDummy.updateMatrix();
+      flowerInst.setMatrixAt(i, rockDummy.matrix);
+      flowerInst.setColorAt(i, f.col);
+    }
+    flowerInst.instanceMatrix.needsUpdate = true;
+    if (flowerInst.instanceColor) flowerInst.instanceColor.needsUpdate = true;
+    group.add(flowerInst);
+  }
+
+  // Pond & shoreline KayKit reeds (waterplant_A & waterplant_B swaying gently in the breeze!)
+  const reedAssets = ['decoration/nature/waterplant_A.gltf', 'decoration/nature/waterplant_B.gltf'];
+  const pondCoastHexes = map.hexCells.filter((c) => {
+    if (c.biome !== 'coast') return false;
+    return TM_PONDS.some((p) => Math.hypot(c.cx - p.x, c.cz - p.z) < p.radius + 3.5);
+  });
+  for (let rIdx = 0; rIdx < reedAssets.length; rIdx++) {
+    const asset = bank.getGeometryAndMaterial(reedAssets[rIdx]);
+    if (!asset || pondCoastHexes.length === 0) continue;
+    const reedMat = enhanceStylizedMaterial(asset.material, sharedUniforms, {
+      windSway: true,
+      windAmp: 0.08,
+      roughness: 0.76,
+    });
+    const pts: { x: number; z: number; s: number; ry: number }[] = [];
+    for (const c of pondCoastHexes) {
+      if (rng() > 0.62) continue;
+      const nearestPond = TM_PONDS.reduce((a, b) =>
+        Math.hypot(c.cx - a.x, c.cz - a.z) < Math.hypot(c.cx - b.x, c.cz - b.z) ? a : b
+      );
+      const dx = nearestPond.x - c.cx;
+      const dz = nearestPond.z - c.cz;
+      const len = Math.hypot(dx, dz) || 1;
+      pts.push({
+        x: c.cx + (dx / len) * (1.0 + rng() * 1.1) + (rng() - 0.5) * 0.8,
+        z: c.cz + (dz / len) * (1.0 + rng() * 1.1) + (rng() - 0.5) * 0.8,
+        s: 3.1 + rng() * 1.4,
+        ry: rng() * Math.PI * 2,
+      });
+    }
+    if (pts.length === 0) continue;
+    const reedInst = new THREE.InstancedMesh(asset.geometry, reedMat, pts.length);
+    reedInst.castShadow = false;
+    reedInst.receiveShadow = true;
+    reedInst.frustumCulled = false;
+    for (let i = 0; i < pts.length; i++) {
+      rockDummy.position.set(pts[i].x, WATER_Y - 0.04, pts[i].z);
+      rockDummy.rotation.set(0, pts[i].ry, 0);
+      rockDummy.scale.setScalar(pts[i].s);
+      rockDummy.updateMatrix();
+      reedInst.setMatrixAt(i, rockDummy.matrix);
+    }
+    reedInst.instanceMatrix.needsUpdate = true;
+    group.add(reedInst);
   }
 
   const treeTargets: TreeTarget[] = [

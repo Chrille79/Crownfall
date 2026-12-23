@@ -5,6 +5,7 @@ import {
   cos,
   float,
   materialColor,
+  max,
   mix,
   positionWorld,
   select,
@@ -15,7 +16,7 @@ import {
   vec4,
 } from 'three/tsl';
 import { AssetBank, enhanceStylizedMaterial } from './assets';
-import { createCloudShadowNode } from './tslShaders';
+import { createCloudShadowNode, createMeadowVariationNode } from './tslShaders';
 import {
   HEX_SCALE_XZ,
   HEX_SCALE_Y,
@@ -331,6 +332,7 @@ function createSeamlessGrassRimGeometry(
 
   pos.needsUpdate = true;
   geom.computeVertexNormals();
+  geom.computeBoundingSphere();
   return geom;
 }
 
@@ -361,9 +363,19 @@ export function buildWaterSystem(
       return select(inU.and(inV), float(1.0), float(0.0));
     })();
 
+    // Detect green grass directly from the sampled atlas color (works 100% identically across roads, coasts & rivers!)
+    const isGrassMask = Fn(() => {
+      const c = materialColor.rgb;
+      const gOverR = smoothstep(1.08, 1.25, c.g.div(max(c.r, 0.001)));
+      const gOverB = smoothstep(1.10, 1.30, c.g.div(max(c.b, 0.001)));
+      return gOverR.mul(gOverB);
+    })();
+
     const cloudFactor = createCloudShadowNode(sharedUniforms);
+    const meadowTint = createMeadowVariationNode();
     nodeMat.colorNode = Fn(() => {
-      const base = materialColor.rgb.mul(cloudFactor);
+      const grassSynced = mix(materialColor.rgb, materialColor.rgb.mul(meadowTint), isGrassMask);
+      const base = grassSynced.mul(cloudFactor);
       const t = sharedUniforms.uTime;
       const wp = positionWorld.xz;
       const w1 = sin(wp.x.mul(0.85).add(t.mul(1.85)).add(wp.y.mul(0.45)));
@@ -498,8 +510,8 @@ export function buildWaterSystem(
     }
   }
 
-  const instancedMeshes: {
-    mesh: THREE.InstancedMesh;
+  const tileMeshes: {
+    mesh: THREE.Mesh;
     origGeom: THREE.BufferGeometry;
     seamlessGeom: THREE.BufferGeometry;
   }[] = [];
@@ -516,16 +528,24 @@ export function buildWaterSystem(
       ? createSeamlessGrassRimGeometry(baseGeom, isFlatRoadTile)
       : baseGeom;
 
-    const inst = new THREE.InstancedMesh(seamlessGeom, emeraldMat, matrices.length);
-    // Flat ground road/coast/river tiles only need to receive shadows, saving shadow-map GPU triangles!
-    inst.castShadow = !isFlatSeamlessTile;
-    inst.receiveShadow = true;
-    for (let i = 0; i < matrices.length; i++) {
-      inst.setMatrixAt(i, matrices[i]);
+    let mesh: THREE.Mesh;
+    if (matrices.length === 1) {
+      mesh = new THREE.Mesh(seamlessGeom, emeraldMat);
+      matrices[0].decompose(mesh.position, mesh.quaternion, mesh.scale);
+    } else {
+      const inst = new THREE.InstancedMesh(seamlessGeom, emeraldMat, matrices.length);
+      for (let i = 0; i < matrices.length; i++) {
+        inst.setMatrixAt(i, matrices[i]);
+      }
+      inst.instanceMatrix.needsUpdate = true;
+      inst.frustumCulled = false;
+      mesh = inst;
     }
-    inst.instanceMatrix.needsUpdate = true;
-    group.add(inst);
-    instancedMeshes.push({ mesh: inst, origGeom: baseGeom, seamlessGeom });
+    // Flat ground road/coast/river tiles only need to receive shadows, saving shadow-map GPU triangles!
+    mesh.castShadow = !isFlatSeamlessTile;
+    mesh.receiveShadow = true;
+    group.add(mesh);
+    tileMeshes.push({ mesh, origGeom: baseGeom, seamlessGeom });
   }
 
   return {
@@ -533,7 +553,7 @@ export function buildWaterSystem(
     setPaletteMode(mode: 'custom' | 'kaykit') {
       const useKayKit = mode === 'kaykit';
       const mat = useKayKit ? originalMat : emeraldMat;
-      for (const entry of instancedMeshes) {
+      for (const entry of tileMeshes) {
         entry.mesh.material = mat;
         entry.mesh.geometry = useKayKit ? entry.origGeom : entry.seamlessGeom;
       }

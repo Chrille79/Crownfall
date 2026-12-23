@@ -9,7 +9,7 @@ import {
   getRoadMask,
   getTerrainHeight,
 } from './mapData';
-import { type SharedWorldUniforms, applyCrownfallMaterialNodes } from './tslShaders';
+import { type SharedWorldUniforms, applyTerrainPainterlyNodes } from './tslShaders';
 import type { WorldMapData } from './worldMap';
 
 export type { SharedWorldUniforms };
@@ -532,7 +532,7 @@ export function buildTerrain(
     roughness: 0.72,
     metalness: 0.03,
   });
-  applyCrownfallMaterialNodes(terrainMat, sharedUniforms);
+  applyTerrainPainterlyNodes(terrainMat, sharedUniforms);
 
   const terrainMesh = new THREE.Mesh(geom, terrainMat);
   terrainMesh.name = 'LordaeronHexTerrain';
