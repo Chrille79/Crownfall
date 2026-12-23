@@ -23,17 +23,6 @@ import { EnemyBuildingsManager } from './world/enemyBuildings';
 import { FogOfWarSystem, buildFogOfWarSystem } from './world/fogOfWar';
 import { KAYKIT_TERRAIN_ASSETS, buildKayKitHexTerrain } from './world/kaykitHexTerrain';
 import {
-  LumberjackSystem,
-  ResourceKind,
-  STARTING_RESOURCES,
-  TeamBase,
-  UNIT_COSTS,
-  UnitTeam,
-  UnitType,
-  WorkerCommandMode,
-  buildLumberjackSystem,
-} from './world/lumberjack';
-import {
   AnimatedPart,
   REQUIRED_ASSETS,
   buildWorldPropsAndBuildings,
@@ -46,6 +35,17 @@ import {
   buildTwistedMeadowsProps,
   getTwistedMeadowsMap,
 } from './world/twistedMeadowsMap';
+import {
+  ResourceKind,
+  STARTING_RESOURCES,
+  TeamBase,
+  UNIT_COSTS,
+  UnitSystem,
+  UnitTeam,
+  UnitType,
+  WorkerCommandMode,
+} from './world/units/types';
+import { buildUnitSystem } from './world/units/unitSystem';
 import { KAYKIT_WATER_ASSETS, WaterSystem, buildWaterSystem } from './world/water';
 import { HexNavigation, MapId, WorldMapData, createHexNavigation, getDemoValleyMap } from './world/worldMap';
 
@@ -68,7 +68,7 @@ interface ActiveMapRuntime {
   keepDropoffPos: THREE.Vector3;
   foodCapacity: number;
   fogOfWar: FogOfWarSystem;
-  lumberjacks: LumberjackSystem;
+  units: UnitSystem;
   effects: EffectsSystem;
 }
 
@@ -149,11 +149,11 @@ async function bootstrap() {
     resWoodEl.textContent = String(resources.wood);
     resStoneEl.textContent = String(resources.stone);
     resGoldEl.textContent = String(resources.gold);
-    const foodUsed = activeRuntime ? activeRuntime.lumberjacks.getFoodUsed() : 5;
+    const foodUsed = activeRuntime ? activeRuntime.units.getFoodUsed() : 5;
     const foodCap = activeRuntime ? activeRuntime.foodCapacity : 12;
     resFoodEl.textContent = `${foodUsed} / ${foodCap}`;
     resFoodEl.style.color = foodUsed >= foodCap ? '#fca5a5' : '#fff4d2';
-    armyCount = activeRuntime ? activeRuntime.lumberjacks.getArmyCount() : 0;
+    armyCount = activeRuntime ? activeRuntime.units.getArmyCount() : 0;
     armyCountBtn.textContent = `⚔️ Armé (${armyCount})`;
 
     const hasBarracks = activeRuntime?.construction.hasCompletedBarracks() ?? false;
@@ -419,16 +419,16 @@ async function bootstrap() {
       lastAttackAlert = now;
     };
 
-    const lumberjacks = await buildLumberjackSystem(
-      assetBank,
+    const units = await buildUnitSystem({
+      bank: assetBank,
       sharedUniforms,
       map,
       nav,
-      worldProps.colliders,
-      worldProps.treeManager,
-      worldProps.economyNodes,
-      worldProps.enemyBuildings,
-      {
+      staticColliders: worldProps.colliders,
+      treeManager,
+      economyNodes,
+      enemyBuildings,
+      bases: {
         blue: {
           construction,
           lumberDropoffPos: worldProps.lumberDropoffPos,
@@ -437,12 +437,12 @@ async function bootstrap() {
         },
         red,
       },
-      syncSelectionUI,
-      (kind, amount, worldPos, team) => {
+      onSelectionChange: syncSelectionUI,
+      onDeliverResource: (kind, amount, worldPos, team) => {
         if (team === 'blue') addResource(kind, amount, worldPos);
         else ai?.addResource(kind, amount);
       },
-      (destroyedBldg) => {
+      onBuildingDestroyed: (destroyedBldg) => {
         for (const c of constructions) c.handleDestroyed(destroyedBldg);
         if (destroyedBldg.team === 'blue') {
           ai?.addResource('gold', destroyedBldg.bountyGold);
@@ -470,7 +470,7 @@ async function bootstrap() {
           showGameResult(true, `${destroyedBldg.name} har fallit i ruiner – du vann slaget om ${map.name}!`);
         }
       },
-      (team, bountyGold, worldPos) => {
+      onUnitKilled: (team, bountyGold, worldPos) => {
         if (team === 'blue') {
           ai?.addResource('gold', bountyGold);
           refreshEconomyUI(); // Food is free again
@@ -481,14 +481,14 @@ async function bootstrap() {
         spawnFloatingPopup(`+${bountyGold} 🪙`, '#fde047', worldPos);
         refreshEconomyUI();
       },
-      onAttacked
-    );
+      onAttacked,
+    });
     if (red) {
-      ai = createAiPlayer(map, nav, lumberjacks, enemyBuildings, red, worldProps.foodCapacity);
+      ai = createAiPlayer(map, nav, units, enemyBuildings, red, worldProps.foodCapacity);
     }
-    root.add(lumberjacks.group);
-    lumberjacks.setUnitScaleMultiplier(activeUnitScale);
-    fogOfWar.setDynamicVisionPositions(lumberjacks.getPositions());
+    root.add(units.group);
+    units.setUnitScaleMultiplier(activeUnitScale);
+    fogOfWar.setDynamicVisionPositions(units.getPositions());
 
     const effects = buildEffectsSystem(
       worldProps.chimneyPositions,
@@ -520,7 +520,7 @@ async function bootstrap() {
       keepDropoffPos: worldProps.keepDropoffPos,
       foodCapacity: worldProps.foodCapacity,
       fogOfWar,
-      lumberjacks,
+      units,
       effects,
     };
 
@@ -631,18 +631,18 @@ async function bootstrap() {
     btn.addEventListener('click', () => {
       if (!activeRuntime) return;
       const mode = btn.dataset.unitMode as WorkerCommandMode;
-      activeRuntime.lumberjacks.setMode(mode);
+      activeRuntime.units.setMode(mode);
     });
   });
 
   document.getElementById('btn-select-all')?.addEventListener('click', () => {
-    activeRuntime?.lumberjacks.selectAll();
+    activeRuntime?.units.selectAll();
   });
 
   document.getElementById('btn-focus-unit')?.addEventListener('click', () => {
     if (!activeRuntime) return;
-    const p = activeRuntime.lumberjacks.getPrimaryPosition();
-    rtsCamera.focusPoint(p.x, p.y + 1.0, p.z, 15.0, activeRuntime.lumberjacks.getPrimaryYaw() - 1.15, 0.46);
+    const p = activeRuntime.units.getPrimaryPosition();
+    rtsCamera.focusPoint(p.x, p.y + 1.0, p.z, 15.0, activeRuntime.units.getPrimaryYaw() - 1.15, 0.46);
     camButtonsWrap.querySelectorAll('.cam-btn').forEach((b) => b.classList.remove('active'));
   });
 
@@ -651,7 +651,7 @@ async function bootstrap() {
     btn.addEventListener('click', () => {
       const mult = Number(btn.dataset.unitScale || '1.5');
       activeUnitScale = mult;
-      activeRuntime?.lumberjacks.setUnitScaleMultiplier(mult);
+      activeRuntime?.units.setUnitScaleMultiplier(mult);
       unitScaleButtons.forEach((b) => b.classList.toggle('active', b === btn));
     });
   });
@@ -675,9 +675,9 @@ async function bootstrap() {
 
   document.getElementById('btn-fow-reset')?.addEventListener('click', () => {
     if (!activeRuntime) return;
-    activeRuntime.lumberjacks.resetStart();
+    activeRuntime.units.resetStart();
     activeRuntime.fogOfWar.resetStartVision();
-    activeRuntime.fogOfWar.setDynamicVisionPositions(activeRuntime.lumberjacks.getPositions());
+    activeRuntime.fogOfWar.setDynamicVisionPositions(activeRuntime.units.getPositions());
   });
   document.getElementById('btn-fow-reveal')?.addEventListener('click', () => {
     activeRuntime?.fogOfWar.revealAllExplored();
@@ -695,7 +695,7 @@ async function bootstrap() {
   });
 
   armyCountBtn.addEventListener('click', () => {
-    activeRuntime?.lumberjacks.selectArmy();
+    activeRuntime?.units.selectArmy();
   });
 
   buildBtns.forEach((btn) => {
@@ -723,7 +723,7 @@ async function bootstrap() {
       const ut = btn.dataset.train as UnitType;
       const c = UNIT_COSTS[ut];
       if (ut === 'worker' && keepHasFallen()) return;
-      const foodUsed = activeRuntime.lumberjacks.getFoodUsed();
+      const foodUsed = activeRuntime.units.getFoodUsed();
       if (foodUsed + c.food > activeRuntime.foodCapacity) return;
       if (resources.gold < c.gold || resources.wood < c.wood) return;
       if (c.requiresBarracks && !activeRuntime.construction.hasCompletedBarracks()) return;
@@ -736,7 +736,7 @@ async function bootstrap() {
 
       resources.gold -= c.gold;
       resources.wood -= c.wood;
-      activeRuntime.lumberjacks.spawnUnit(ut, spawnPt.x, spawnPt.z);
+      activeRuntime.units.spawnUnit(ut, spawnPt.x, spawnPt.z);
       if (ut !== 'worker') armyCount++;
       soundManager.playUI('trainUnit');
       spawnFloatingPopup(`${c.label} tränad!`, '#93c5fd', new THREE.Vector3(spawnPt.x, spawnPt.y + 3.2, spawnPt.z));
@@ -828,7 +828,7 @@ async function bootstrap() {
         const minY = Math.min(pointerDownY, e.clientY);
         const maxX = Math.max(pointerDownX, e.clientX);
         const maxY = Math.max(pointerDownY, e.clientY);
-        activeRuntime.lumberjacks.selectInScreenRect(
+        activeRuntime.units.selectInScreenRect(
           minX,
           minY,
           maxX,
@@ -863,7 +863,7 @@ async function bootstrap() {
               activeRuntime.nav.addObstacle(site.x, site.z, 1.95);
               resources.wood -= bp.woodCost;
               resources.stone -= bp.stoneCost;
-              activeRuntime.lumberjacks.assignWorkerToBuild(site);
+              activeRuntime.units.assignWorkerToBuild(site);
               const costLabel =
                 bp.stoneCost > 0 ? `-${bp.woodCost}🪵 -${bp.stoneCost}🪨` : `-${bp.woodCost}🪵`;
               soundManager.playAt('buildPlace', site.x, site.z);
@@ -890,7 +890,7 @@ async function bootstrap() {
       }
     }
 
-    activeRuntime.lumberjacks.commandOrSelectAt(
+    activeRuntime.units.commandOrSelectAt(
       pt.x,
       pt.z,
       btn === 2,
@@ -907,8 +907,8 @@ async function bootstrap() {
       return;
     }
     if (e.code === 'Digit5') {
-      const p = activeRuntime.lumberjacks.getPrimaryPosition();
-      rtsCamera.focusPoint(p.x, p.y + 1.0, p.z, 15.0, activeRuntime.lumberjacks.getPrimaryYaw() - 1.15, 0.46);
+      const p = activeRuntime.units.getPrimaryPosition();
+      rtsCamera.focusPoint(p.x, p.y + 1.0, p.z, 15.0, activeRuntime.units.getPrimaryYaw() - 1.15, 0.46);
       camButtonsWrap.querySelectorAll('.cam-btn').forEach((b) => b.classList.remove('active'));
       return;
     }
@@ -982,14 +982,14 @@ async function bootstrap() {
         : undefined;
       activeRuntime.redConstruction?.update(dt, fowQuery);
       if (aiEnabled && !activeRuntime.gameOver) activeRuntime.ai?.update(dt);
-      activeRuntime.lumberjacks.update(dt, elapsed, fowQuery);
-      const unitPositions = activeRuntime.lumberjacks.getPositions();
+      activeRuntime.units.update(dt, elapsed, fowQuery);
+      const unitPositions = activeRuntime.units.getPositions();
       activeRuntime.fogOfWar.setDynamicVisionPositions(unitPositions);
       activeRuntime.fogOfWar.update(dt);
       activeRuntime.effects.update(dt, elapsed, cur.nightFactor, fowQuery);
 
       // Sync projected 3D HP bars cleanly (reuses DOM nodes by ID for zero GC churn!)
-      const bars = activeRuntime.lumberjacks.getHpBars(fowQuery);
+      const bars = activeRuntime.units.getHpBars(fowQuery);
       const activeIds = new Set<string>();
       for (const b of bars) {
         projVec.set(b.x, b.y, b.z).project(camera);
@@ -1028,7 +1028,7 @@ async function bootstrap() {
       minimap.update(
         activeRuntime.fogOfWar,
         unitPositions,
-        activeRuntime.lumberjacks.getTeamUnits('red').map((u) => u.pos),
+        activeRuntime.units.getTeamUnits('red').map((u) => u.pos),
         rtsCamera.getTarget(),
         rtsCamera.getDistance()
       );

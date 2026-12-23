@@ -1,0 +1,163 @@
+import type * as THREE from 'three';
+import type { ConstructionSite, ConstructionSystem } from '../construction';
+import type { GoldMineNode, StoneQuarryNode } from '../economyNodes';
+import type { EnemyBuilding } from '../enemyBuildings';
+import type { GroundLog, HarvestableTree } from '../treeManager';
+
+export type ResourceKind = 'wood' | 'stone' | 'gold';
+export type WorkerCommandMode = 'idle' | 'wood' | 'stone' | 'gold';
+export type UnitType = 'worker' | 'knight' | 'archer';
+export type UnitTeam = 'blue' | 'red';
+
+export const UNIT_COSTS: Record<UnitType, { gold: number; wood: number; food: number; requiresBarracks: boolean; label: string }> = {
+  worker: { gold: 50, wood: 0, food: 1, requiresBarracks: false, label: 'Arbetare' },
+  knight: { gold: 90, wood: 20, food: 2, requiresBarracks: true, label: 'Riddare' },
+  archer: { gold: 80, wood: 30, food: 1, requiresBarracks: true, label: 'Bågskytt' },
+};
+
+export const STARTING_RESOURCES: Record<ResourceKind, number> = { wood: 100, stone: 50, gold: 250 };
+
+/** What a team's units need to know about their own base. */
+export interface TeamBase {
+  construction: ConstructionSystem;
+  lumberDropoffPos: THREE.Vector3;
+  keepDropoffPos: THREE.Vector3;
+  lumberMill?: EnemyBuilding;
+}
+
+export interface HpBarDescriptor {
+  id: string;
+  x: number;
+  y: number;
+  z: number;
+  hp: number;
+  maxHp: number;
+  isEnemy: boolean;
+  isBuilding: boolean;
+}
+
+export type UnitTask =
+  | 'idle'
+  | 'walk'
+  | 'to_tree'
+  | 'chopping'
+  | 'picking_up'
+  | 'to_stone'
+  | 'mining_stone'
+  | 'to_gold'
+  | 'mining_gold'
+  | 'to_build'
+  | 'building'
+  | 'carrying'
+  | 'attack_unit'
+  | 'attack_building'
+  | 'dead';
+
+export type AnimKey = 'idle' | 'walk' | 'run' | 'chop' | 'pickaxe' | 'hammer' | 'pickup' | 'melee' | 'bow' | 'death';
+
+export type FowQuery = (x: number, z: number) => { explored: number; visible: number };
+
+export interface GameUnit {
+  id: number;
+  team: UnitTeam;
+  garrison: boolean; // Placed by the map: free of food cost and never sent out by the AI player
+  unitType: UnitType;
+  foodCost: number;
+  hp: number;
+  maxHp: number;
+  attackDamage: number;
+  attackRange: number;
+  attackInterval: number;
+  attackCooldown: number;
+  alive: boolean;
+  deathTimer: number;
+  initialRole: ResourceKind;
+  selected: boolean;
+  root: THREE.Group;
+  charObj: THREE.Object3D;
+  axeObj: THREE.Object3D | null;
+  pickaxeObj: THREE.Object3D | null;
+  hammerObj: THREE.Object3D | null;
+  carriedWoodObj: THREE.Object3D | null;
+  carriedStoneObj: THREE.Object3D | null;
+  carriedGoldObj: THREE.Object3D | null;
+  selectionRing: THREE.Mesh;
+  selectionRingMat: THREE.MeshBasicMaterial;
+  visionRing: THREE.Mesh;
+  mixer: THREE.AnimationMixer;
+  actions: Record<AnimKey, THREE.AnimationAction>;
+  activeAnim: AnimKey;
+  pos: THREE.Vector3;
+  moveTarget: THREE.Vector3;
+  pathQueue: { x: number; z: number }[];
+  startPos: THREE.Vector3;
+  guardPos: { x: number; z: number } | null; // Where a soldier returns when a fight it picked itself is over
+  chasedUnit: GameUnit | null; // Foe the current path was calculated for
+  chaseGoal: { x: number; z: number };
+  repathTimer: number;
+  startYaw: number;
+  yaw: number;
+  task: UnitTask;
+  targetTree: HarvestableTree | null;
+  targetStone: StoneQuarryNode | null;
+  targetMine: GoldMineNode | null;
+  targetSite: ConstructionSite | null;
+  targetEnemyUnit: GameUnit | null;
+  targetEnemyBuilding: EnemyBuilding | null;
+  pendingLog: GroundLog | null;
+  pickupTimer: number;
+  miningHits: number;
+  carryingKind: ResourceKind | null;
+  carryingAmount: number;
+  lastSwingNormTime: number;
+  stuckTimer: number;
+  lastProgressDist: number;
+}
+
+export interface UnitSystem {
+  group: THREE.Group;
+  getPositions: () => THREE.Vector3[];
+  getUnitCount: () => number;
+  getArmyCount: () => number;
+  getFoodUsed: (team?: UnitTeam) => number;
+  getSelectedCount: () => number;
+  getPrimaryPosition: () => THREE.Vector3;
+  getPrimaryYaw: () => number;
+  getMode: () => WorkerCommandMode;
+  setMode: (mode: WorkerCommandMode) => void;
+  setUnitScaleMultiplier: (mult: number) => void;
+  selectAll: () => void;
+  selectArmy: () => void;
+  selectInScreenRect: (
+    minX: number,
+    minY: number,
+    maxX: number,
+    maxY: number,
+    camera: THREE.Camera,
+    viewportW: number,
+    viewportH: number
+  ) => number;
+  spawnUnit: (unitType: UnitType, x: number, z: number, team?: UnitTeam) => void;
+  assignWorkerToBuild: (site: ConstructionSite) => void;
+  commandOrSelectAt: (
+    x: number,
+    z: number,
+    forceCommand?: boolean,
+    fowQuery?: FowQuery
+  ) => void;
+  getHpBars: (fowQuery?: FowQuery) => HpBarDescriptor[];
+  /** Living units and orders for the AI player. Garrison units are included; see `garrison`. */
+  getTeamUnits: (team: UnitTeam) => GameUnit[];
+  orderMove: (u: GameUnit, x: number, z: number) => void;
+  orderAttackUnit: (u: GameUnit, foe: GameUnit) => void;
+  orderBuild: (u: GameUnit, site: ConstructionSite) => boolean;
+  /** Makes `kind` the worker's standing job. Returns false if there is none left to gather. */
+  orderGather: (u: GameUnit, kind: ResourceKind) => boolean;
+  isStandingIdle: (u: GameUnit) => boolean;
+  resetStart: () => void;
+  update: (
+    dt: number,
+    elapsed: number,
+    fowQuery?: FowQuery
+  ) => void;
+}

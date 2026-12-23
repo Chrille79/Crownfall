@@ -1,0 +1,126 @@
+import { WATER_Y } from '../mapData';
+import type { UnitCombat } from './combat';
+import type { UnitGathering } from './gathering';
+import type { UnitMovement } from './movement';
+import type { GameUnit } from './types';
+import type { UnitFactory } from './unitFactory';
+import { CARRY_SPEED, SOLDIER_SPEED, WALK_SPEED, type UnitWorld } from './world';
+
+/** Decides what a living unit does this frame, based on its task. Returns the per-unit update. */
+export function createUnitBehavior(
+  world: UnitWorld,
+  { switchUnitAnim }: UnitFactory,
+  { moveUnitStep, stopMoving }: UnitMovement,
+  { assignUnitAttackUnit, fightBuilding, fightUnit, findFoeToEngage, lookForFight }: UnitCombat,
+  { pickUpLog, repickStandPoint, work }: UnitGathering
+) {
+  const { getUnitRadius, map } = world;
+
+  /** Walks towards the current destination. Returns false once the unit has arrived. */
+  const travel = (u: GameUnit, dt: number): boolean => {
+    const dx = u.moveTarget.x - u.pos.x;
+    const dz = u.moveTarget.z - u.pos.z;
+    const dist = Math.hypot(dx, dz);
+    const unitRadNow = getUnitRadius();
+
+    // Generous arrival radius prevents units from orbiting shared waypoints, dropoffs or resource spots!
+    let arriveDist = u.pathQueue.length > 0 ? 1.35 : 0.44;
+    let withinWorkReach = false;
+    if (u.pathQueue.length === 0) {
+      if (u.task === 'carrying') {
+        arriveDist = 2.25;
+      } else if (u.task === 'to_gold' && u.targetMine) {
+        arriveDist = 1.2;
+        withinWorkReach =
+          Math.hypot(u.targetMine.entranceX - u.pos.x, u.targetMine.entranceZ - u.pos.z) <= 2.65 ||
+          Math.hypot(u.targetMine.x - u.pos.x, u.targetMine.z - u.pos.z) <= 4.9;
+      } else if (u.task === 'to_stone' && u.targetStone) {
+        arriveDist = 1.1;
+        withinWorkReach =
+          Math.hypot(u.targetStone.x - u.pos.x, u.targetStone.z - u.pos.z) <= 1.35 + unitRadNow + 0.95;
+      } else if (u.task === 'to_tree' && u.targetTree) {
+        arriveDist = 0.95;
+        withinWorkReach =
+          Math.hypot(u.targetTree.x - u.pos.x, u.targetTree.z - u.pos.z) <= 0.72 + unitRadNow + 0.85;
+      } else if (u.task === 'to_build' && u.targetSite) {
+        arriveDist = 1.2;
+        withinWorkReach =
+          Math.hypot(u.targetSite.x - u.pos.x, u.targetSite.z - u.pos.z) <= 1.85 + unitRadNow + 1.0;
+      }
+    }
+
+    const shouldMove = dist > arriveDist && !withinWorkReach;
+    if (shouldMove) {
+      // Track progress so no unit ever orbits or wedges endlessly!
+      if (dist < u.lastProgressDist - 0.06) {
+        u.lastProgressDist = dist;
+        u.stuckTimer = Math.max(0, u.stuckTimer - dt * 2.0);
+      } else {
+        u.stuckTimer += dt;
+      }
+
+      if (u.task === 'walk' && u.pathQueue.length === 0 && u.stuckTimer > 0.35 && dist < unitRadNow * 5.0) {
+        stopMoving(u);
+        u.task = 'idle';
+        switchUnitAnim(u, 'idle');
+      } else if (u.task === 'carrying' && u.stuckTimer > 0.55 && dist < 4.2) {
+        // Close enough to dropoff while another worker is right there: deliver cleanly!
+        stopMoving(u);
+      } else if (u.stuckTimer > 0.7 && u.pathQueue.length > 0 && dist < 3.0) {
+        // Skip crowded intermediate hex center
+        const nextPt = u.pathQueue.shift()!;
+        u.stuckTimer = 0;
+        u.lastProgressDist = Infinity;
+        u.moveTarget.set(
+          nextPt.x,
+          Math.max(WATER_Y + 0.1, map.getTerrainHeight(nextPt.x, nextPt.z)),
+          nextPt.z
+        );
+      } else if (
+        u.stuckTimer > 0.85 &&
+        (u.task === 'to_tree' || u.task === 'to_stone' || u.task === 'to_gold' || u.task === 'to_build')
+      ) {
+        // Repick an unoccupied angle around the resource/site!
+        u.stuckTimer = 0;
+        u.lastProgressDist = Infinity;
+        repickStandPoint(u);
+      } else {
+        switchUnitAnim(u, u.unitType === 'worker' ? 'walk' : 'run');
+        const spd =
+          u.unitType !== 'worker' ? SOLDIER_SPEED : u.carryingKind ? CARRY_SPEED : WALK_SPEED;
+        moveUnitStep(u, u.moveTarget.x, u.moveTarget.z, spd, dt);
+
+        // Soldiers walking past an enemy auto-engage if very close (< 9m)!
+        if (u.task === 'walk' && u.unitType !== 'worker') {
+          const bumpEnemy = findFoeToEngage(u, 8.5);
+          if (bumpEnemy) assignUnitAttackUnit(u, bumpEnemy);
+        }
+      }
+      return true;
+    }
+    if (u.pathQueue.length > 0) {
+      const nextPt = u.pathQueue.shift()!;
+      u.stuckTimer = 0;
+      u.lastProgressDist = Infinity;
+      u.moveTarget.set(
+        nextPt.x,
+        Math.max(WATER_Y + 0.1, map.getTerrainHeight(nextPt.x, nextPt.z)),
+        nextPt.z
+      );
+      return true;
+    }
+    return false;
+  };
+
+  return (u: GameUnit, dt: number) => {
+    if (u.attackCooldown > 0) u.attackCooldown = Math.max(0, u.attackCooldown - dt);
+
+    // Auto-aggro for idle soldiers & Red defenders!
+    if (u.task === 'idle' && u.unitType !== 'worker') lookForFight(u);
+
+    if (u.task === 'attack_unit') fightUnit(u, dt);
+    else if (u.task === 'attack_building') fightBuilding(u, dt);
+    else if (u.task === 'picking_up') pickUpLog(u, dt);
+    else if (!travel(u, dt)) work(u, dt);
+  };
+}

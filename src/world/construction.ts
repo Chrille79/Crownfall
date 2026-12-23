@@ -4,7 +4,7 @@ import type { EnemyBuilding, EnemyBuildingsManager } from './enemyBuildings';
 import type { FogOfWarSystem } from './fogOfWar';
 import { HEX_R, HEX_SCALE_XZ, hexToWorld } from './mapData';
 import type { AnimatedPart } from './propsAndBuildings';
-import type { UnitTeam } from './lumberjack';
+import type { UnitTeam } from './units/types';
 import type { WorldMapData } from './worldMap';
 
 export type BuildingKind = 'farm' | 'barracks' | 'tower' | 'lumbermill';

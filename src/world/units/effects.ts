@@ -1,0 +1,134 @@
+import * as THREE from 'three';
+import type { UnitWorld } from './world';
+
+interface ImpactChip {
+  mesh: THREE.Mesh;
+  vel: THREE.Vector3;
+  rotVel: THREE.Vector3;
+  life: number;
+  maxLife: number;
+}
+
+export type UnitEffects = ReturnType<typeof createUnitEffects>;
+
+/** Order pings on the ground and chips flying from impacts. */
+export function createUnitEffects({ group }: UnitWorld) {
+  const pingMat = new THREE.MeshBasicMaterial({
+    color: new THREE.Color('#6ee7b7'),
+    transparent: true,
+    opacity: 0.0,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+    toneMapped: false,
+  });
+  const pingRing = new THREE.Mesh(new THREE.RingGeometry(0.55, 0.9, 24), pingMat);
+  pingRing.rotation.x = -Math.PI / 2;
+  pingRing.visible = false;
+  group.add(pingRing);
+  let pingTimer = 0;
+
+  const chipGeom = new THREE.BoxGeometry(0.15, 0.09, 0.22);
+  const chipMats: Record<'wood' | 'stone' | 'gold' | 'fire' | 'blood', THREE.MeshStandardMaterial> = {
+    wood: new THREE.MeshStandardMaterial({ color: new THREE.Color('#d8a15d'), roughness: 0.85 }),
+    stone: new THREE.MeshStandardMaterial({ color: new THREE.Color('#9ea7b4'), roughness: 0.8 }),
+    gold: new THREE.MeshStandardMaterial({
+      color: new THREE.Color('#ffd046'),
+      emissive: new THREE.Color('#f59e0b'),
+      emissiveIntensity: 0.35,
+      roughness: 0.35,
+      metalness: 0.4,
+    }),
+    fire: new THREE.MeshStandardMaterial({
+      color: new THREE.Color('#ff7b29'),
+      emissive: new THREE.Color('#ff5500'),
+      emissiveIntensity: 0.7,
+      roughness: 0.4,
+    }),
+    blood: new THREE.MeshStandardMaterial({
+      color: new THREE.Color('#ef4444'),
+      emissive: new THREE.Color('#b91c1c'),
+      emissiveIntensity: 0.3,
+      roughness: 0.5,
+    }),
+  };
+
+  const chips: ImpactChip[] = [];
+  for (let i = 0; i < 64; i++) {
+    const m = new THREE.Mesh(chipGeom, chipMats.wood);
+    m.visible = false;
+    m.castShadow = true;
+    group.add(m);
+    chips.push({
+      mesh: m,
+      vel: new THREE.Vector3(),
+      rotVel: new THREE.Vector3(),
+      life: 0,
+      maxLife: 0.55,
+    });
+  }
+  let chipCursor = 0;
+  const spawnImpactChips = (
+    kind: 'wood' | 'stone' | 'gold' | 'fire' | 'blood',
+    originX: number,
+    originY: number,
+    originZ: number,
+    burstCount = 5,
+    spreadScale = 1.0
+  ) => {
+    const mat = chipMats[kind];
+    for (let k = 0; k < burstCount; k++) {
+      const c = chips[chipCursor];
+      chipCursor = (chipCursor + 1) % chips.length;
+      c.mesh.material = mat;
+      c.mesh.visible = true;
+      c.mesh.position.set(
+        originX + (Math.random() - 0.5) * 0.45 * spreadScale,
+        originY + 1.15 + (Math.random() - 0.5) * 0.4 * spreadScale,
+        originZ + (Math.random() - 0.5) * 0.45 * spreadScale
+      );
+      const ang = Math.random() * Math.PI * 2;
+      const spd = (1.8 + Math.random() * 2.8) * spreadScale;
+      c.vel.set(Math.cos(ang) * spd, (2.7 + Math.random() * 2.6) * spreadScale, Math.sin(ang) * spd);
+      c.rotVel.set((Math.random() - 0.5) * 14, (Math.random() - 0.5) * 14, (Math.random() - 0.5) * 14);
+      c.maxLife = 0.48 + Math.random() * 0.34;
+      c.life = c.maxLife;
+      c.mesh.scale.setScalar((0.85 + Math.random() * 0.65) * Math.min(1.8, spreadScale));
+    }
+  };
+
+  const showPing = (color: string, x: number, y: number, z: number) => {
+    pingMat.color.set(color);
+    pingRing.position.set(x, y, z);
+    pingTimer = 0.65;
+  };
+
+  const update = (dt: number) => {
+    if (pingTimer > 0) {
+      pingTimer = Math.max(0, pingTimer - dt);
+      const t = 1 - pingTimer / 0.65;
+      pingRing.visible = true;
+      pingRing.scale.setScalar(0.55 + t * 2.1);
+      pingMat.opacity = (1 - t) * 0.9;
+    } else {
+      pingRing.visible = false;
+    }
+
+    for (let i = 0; i < chips.length; i++) {
+      const c = chips[i];
+      if (c.life <= 0) continue;
+      c.life -= dt;
+      if (c.life <= 0) {
+        c.mesh.visible = false;
+        continue;
+      }
+      c.vel.y -= 11.5 * dt;
+      c.mesh.position.addScaledVector(c.vel, dt);
+      c.mesh.rotation.x += c.rotVel.x * dt;
+      c.mesh.rotation.y += c.rotVel.y * dt;
+      c.mesh.rotation.z += c.rotVel.z * dt;
+      c.mesh.scale.setScalar(Math.max(0.01, (c.life / c.maxLife) * 0.95));
+    }
+  };
+
+  return { spawnImpactChips, showPing, update };
+}

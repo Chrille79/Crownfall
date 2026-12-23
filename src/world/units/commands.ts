@@ -1,0 +1,211 @@
+import { soundManager } from '../../audio/soundManager';
+import { WATER_Y } from '../mapData';
+import type { UnitCombat } from './combat';
+import type { UnitEffects } from './effects';
+import type { UnitGathering } from './gathering';
+import type { UnitMovement } from './movement';
+import type { UnitSelection } from './selection';
+import type { FowQuery, GameUnit, WorkerCommandMode } from './types';
+import type { UnitFactory } from './unitFactory';
+import { RESOURCE_PER_TRIP, type UnitWorld } from './world';
+
+/** The player's orders: clicks on the map and the worker mode buttons. */
+export function createUnitCommands(
+  world: UnitWorld,
+  { switchUnitAnim, syncCarriedVisuals }: UnitFactory,
+  { showPing }: UnitEffects,
+  { getSelectedBlueUnits, refreshSelectionRings }: UnitSelection,
+  { clearUnitTargets, orderMove, stopMoving }: UnitMovement,
+  { assignUnitAttackBuilding, assignUnitAttackUnit, findNearestEnemyUnit }: UnitCombat,
+  {
+    assignNextByRole,
+    assignUnitToBuildSite,
+    assignUnitToGold,
+    assignUnitToStone,
+    assignUnitToTree,
+    sendUnitToDeliver,
+  }: UnitGathering
+) {
+  const { bases, economyNodes, enemyBuildings, getUnitRadius, map, treeManager, units } = world;
+
+  let activeMode: WorkerCommandMode = 'wood';
+
+  const setMode = (mode: WorkerCommandMode) => {
+    activeMode = mode;
+    const targets = getSelectedBlueUnits();
+    for (const u of targets) {
+      if (mode === 'idle' || u.unitType !== 'worker') {
+        clearUnitTargets(u);
+        u.task = 'idle';
+        u.guardPos = null;
+        stopMoving(u);
+        syncCarriedVisuals(u);
+        switchUnitAnim(u, 'idle');
+      } else if (u.carryingKind === mode) {
+        sendUnitToDeliver(u, u.carryingKind, u.carryingAmount || RESOURCE_PER_TRIP);
+      } else {
+        u.carryingKind = null;
+        u.carryingAmount = 0;
+        assignNextByRole(u, mode);
+      }
+    }
+  };
+
+  const commandOrSelectAt = (
+    x: number,
+    z: number,
+    forceCommand = false,
+    fowQuery?: FowQuery
+  ) => {
+    const clampedX = Math.max(-map.halfMap + 4, Math.min(map.halfMap - 4, x));
+    const clampedZ = Math.max(-map.halfMap + 4, Math.min(map.halfMap - 4, z));
+    const ty = Math.max(WATER_Y + 0.1, map.getTerrainHeight(clampedX, clampedZ));
+
+    // 1. Left-click directly on a friendly Blue unit -> select it!
+    if (!forceCommand) {
+      let clickedUnit: GameUnit | null = null;
+      let bestDist = 1.85 * world.scaleMultiplier;
+      for (const u of units) {
+        if (!u.alive || u.team !== 'blue') continue;
+        const d = Math.hypot(u.pos.x - clampedX, u.pos.z - clampedZ);
+        if (d < bestDist) {
+          bestDist = d;
+          clickedUnit = u;
+        }
+      }
+      if (clickedUnit) {
+        for (const u of units) {
+          if (u.team === 'blue') u.selected = u === clickedUnit;
+        }
+        refreshSelectionRings();
+        soundManager.playUI('selectUnit');
+        return;
+      }
+    }
+
+    const targets = getSelectedBlueUnits();
+    if (targets.length === 0) return;
+
+    // 2. Clicked an ENEMY RED UNIT -> Attack order!
+    const clickedEnemy = findNearestEnemyUnit(
+      clampedX,
+      clampedZ,
+      'blue',
+      2.6 * world.scaleMultiplier,
+      (foe) => !fowQuery || fowQuery(foe.pos.x, foe.pos.z).visible > 0.35 // Same limit as when they are drawn
+    );
+    if (clickedEnemy) {
+      showPing('#ef4444', clickedEnemy.pos.x, clickedEnemy.pos.y + 0.25, clickedEnemy.pos.z);
+      soundManager.playUI('orderAttack');
+      for (const u of targets) {
+        u.guardPos = null; // Explicit order: hold the ground where the fight ends
+        assignUnitAttackUnit(u, clickedEnemy);
+      }
+      return;
+    }
+
+    // 3. Clicked a DESTRUCTIBLE RED ENEMY BUILDING -> Siege Attack order!
+    const clickedBuilding = enemyBuildings.findAtPoint(
+      clampedX,
+      clampedZ,
+      1.8,
+      (b) => b.team === 'red' && !b.hidden && (!fowQuery || fowQuery(b.x, b.z).explored > 0.35) // Buildings stay known once explored
+    );
+    if (clickedBuilding) {
+      showPing('#ef4444', clickedBuilding.x, clickedBuilding.y + 0.25, clickedBuilding.z);
+      soundManager.playUI('orderAttack');
+      for (const u of targets) {
+        if (assignUnitAttackBuilding(u, clickedBuilding)) u.guardPos = null;
+        else orderMove(u, clickedBuilding.x, clickedBuilding.z);
+      }
+      return;
+    }
+
+    const workers = targets.filter((u) => u.unitType === 'worker');
+
+    // 4. Clicked an incomplete Construction Site -> send workers to finish building!
+    const nearSite = bases.blue.construction.findNearestIncompleteSite(clampedX, clampedZ);
+    if (nearSite && workers.length > 0 && Math.hypot(nearSite.x - clampedX, nearSite.z - clampedZ) < 4.5) {
+      showPing('#facc15', nearSite.x, nearSite.y + 0.25, nearSite.z);
+      soundManager.playUI('orderMove');
+      for (const w of workers) {
+        if (!assignUnitToBuildSite(w, nearSite)) orderMove(w, nearSite.x, nearSite.z);
+      }
+      return;
+    }
+
+    // 5. Worker resource clicks (Gold / Stone / Wood)
+    if (workers.length > 0) {
+      const nearMine = economyNodes.findNearestGoldMine(clampedX, clampedZ, 6.5);
+      if (nearMine) {
+        showPing('#facc15', nearMine.x, nearMine.y + 0.25, nearMine.z);
+        soundManager.playUI('orderMove');
+        activeMode = 'gold';
+        for (const u of workers) {
+          if (u.carryingKind === 'gold') sendUnitToDeliver(u, 'gold', u.carryingAmount || RESOURCE_PER_TRIP);
+          else {
+            u.carryingKind = null;
+            if (!assignUnitToGold(u, nearMine)) orderMove(u, nearMine.entranceX, nearMine.entranceZ);
+          }
+        }
+        return;
+      }
+
+      const nearStone = economyNodes.findNearestStone(clampedX, clampedZ, 4.8);
+      if (nearStone) {
+        showPing('#cbd5e1', nearStone.x, nearStone.y + 0.25, nearStone.z);
+        soundManager.playUI('orderMove');
+        activeMode = 'stone';
+        for (const u of workers) {
+          if (u.carryingKind === 'stone') sendUnitToDeliver(u, 'stone', u.carryingAmount || RESOURCE_PER_TRIP);
+          else {
+            u.carryingKind = null;
+            if (!assignUnitToStone(u, nearStone)) orderMove(u, nearStone.x, nearStone.z);
+          }
+        }
+        return;
+      }
+
+      const clickedTree = treeManager.findNearestStandingTree(clampedX, clampedZ, -1, 8.0, ty, true);
+      if (clickedTree && Math.hypot(clickedTree.x - clampedX, clickedTree.z - clampedZ) < 4.2) {
+        showPing('#fbbf24', clickedTree.x, clickedTree.y + 0.25, clickedTree.z);
+        soundManager.playUI('orderMove');
+        activeMode = 'wood';
+        for (let i = 0; i < workers.length; i++) {
+          const u = workers[i];
+          if (u.carryingKind === 'wood') {
+            sendUnitToDeliver(u, 'wood', u.carryingAmount || RESOURCE_PER_TRIP);
+            continue;
+          }
+          u.carryingKind = null;
+          const t =
+            i === 0
+              ? clickedTree
+              : treeManager.findNearestStandingTree(clickedTree.x, clickedTree.z, u.id, 6.0, clickedTree.y, false) ??
+                clickedTree;
+          if (!assignUnitToTree(u, t)) orderMove(u, t.x, t.z);
+        }
+        return;
+      }
+    }
+
+    // 6. Open ground -> Hex A* Move order in clean non-overlapping RTS formation!
+    showPing('#6ee7b7', clampedX, ty + 0.18, clampedZ);
+    soundManager.playUI('orderMove');
+    const spacing = Math.max(2.15, getUnitRadius() * 2.55);
+    const cols = Math.ceil(Math.sqrt(targets.length));
+    const rows = Math.ceil(targets.length / cols);
+    for (let i = 0; i < targets.length; i++) {
+      const u = targets[i];
+      const col = i % cols;
+      const row = Math.floor(i / cols);
+      const ox = targets.length === 1 ? 0 : (col - (cols - 1) * 0.5) * spacing;
+      const oz = targets.length === 1 ? 0 : (row - (rows - 1) * 0.5) * spacing;
+      const fx = Math.max(-map.halfMap + 4, Math.min(map.halfMap - 4, clampedX + ox));
+      const fz = Math.max(-map.halfMap + 4, Math.min(map.halfMap - 4, clampedZ + oz));
+      orderMove(u, fx, fz);
+    }
+  };
+
+  return { getMode: () => activeMode, setMode, commandOrSelectAt };
+}

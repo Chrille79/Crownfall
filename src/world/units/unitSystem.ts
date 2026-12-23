@@ -1,0 +1,250 @@
+import * as THREE from 'three';
+import { WATER_Y } from '../mapData';
+import { loadCharacterAssets } from './assets';
+import { createUnitBehavior } from './behavior';
+import { createCollisionSolver } from './collisions';
+import { createUnitCombat } from './combat';
+import { createUnitCommands } from './commands';
+import { createUnitEffects } from './effects';
+import { createUnitGathering } from './gathering';
+import { createUnitMovement } from './movement';
+import { createUnitSelection } from './selection';
+import type { HpBarDescriptor, UnitSystem, UnitTeam, UnitType } from './types';
+import { createUnitFactory } from './unitFactory';
+import { BASE_UNIT_SCALE, createUnitWorld, type UnitSystemDeps } from './world';
+
+/** All workers and soldiers of both teams. The modules in this folder each own one part of their behaviour. */
+export async function buildUnitSystem(deps: UnitSystemDeps): Promise<UnitSystem> {
+  const { bases, enemyBuildings, map, nav, sharedUniforms } = deps;
+  const assets = await loadCharacterAssets();
+
+  const group = new THREE.Group();
+  group.name = `GameUnits_${map.id}`;
+
+  const world = createUnitWorld(deps, assets, group);
+  const { baseOf, units } = world;
+  const effects = createUnitEffects(world);
+  const factory = createUnitFactory(world);
+  const selection = createUnitSelection(world);
+  const movement = createUnitMovement(world, factory);
+  const combat = createUnitCombat(world, factory, effects, selection, movement);
+  const gathering = createUnitGathering(world, factory, effects, selection, movement);
+  const commands = createUnitCommands(world, factory, effects, selection, movement, combat, gathering);
+  const updateUnit = createUnitBehavior(world, factory, movement, combat, gathering);
+  const resolveCollisions = createCollisionSolver(world, factory, movement);
+
+  const { createUnitInstance, removeUnit, switchUnitAnim, syncCarriedVisuals } = factory;
+  const { refreshSelectionRings } = selection;
+  const { clearUnitTargets, orderMove } = movement;
+  const { assignInitialRoles, assignNextByRole } = gathering;
+
+  // Spawn Blue Workers + Red Enemy Defenders
+  for (const sp of map.workerSpawns) {
+    createUnitInstance('worker', sp.x, sp.z, sp.yaw, 'blue', sp.role ?? 'wood');
+  }
+  for (const esp of map.enemyUnitSpawns) {
+    createUnitInstance(esp.unitType, esp.x, esp.z, esp.yaw, 'red', 'wood', true);
+  }
+  if (bases.red) {
+    for (const sp of map.enemyWorkerSpawns) {
+      createUnitInstance('worker', sp.x, sp.z, sp.yaw, 'red', sp.role ?? 'wood');
+    }
+  }
+
+  const spawnUnit = (unitType: UnitType, x: number, z: number, team: UnitTeam = 'blue') => {
+    const jitterX = (Math.random() - 0.5) * 2.2;
+    const jitterZ = (Math.random() - 0.5) * 2.2;
+    // Never spawn on ground that is cut off from the base (barracks can stand next to a cliff)
+    const { keepDropoffPos } = baseOf(team);
+    const spot = nav.resolveReachable(keepDropoffPos.x, keepDropoffPos.z, x + jitterX, z + jitterZ) ?? { x, z };
+    const u = createUnitInstance(unitType, spot.x, spot.z, 0.6, team, 'wood');
+    if (team === 'blue') {
+      if (unitType === 'worker') {
+        u.selected = false;
+        assignNextByRole(u, 'wood');
+      } else {
+        for (const other of units) {
+          if (other.team === 'blue' && other.unitType === 'worker') other.selected = false;
+        }
+        u.selected = true;
+        orderMove(u, spot.x + 3.0, spot.z + 2.5);
+      }
+    } else if (unitType === 'worker') {
+      assignNextByRole(u, 'wood');
+    }
+    refreshSelectionRings();
+  };
+
+  const resetStart = () => {
+    for (const u of units) {
+      if (!u.alive) continue;
+      clearUnitTargets(u);
+      u.selected = u.team === 'blue' && u.unitType === 'worker';
+      u.pos.copy(u.startPos);
+      u.moveTarget.copy(u.startPos);
+      u.pathQueue = [];
+      u.guardPos = { x: u.startPos.x, z: u.startPos.z };
+      u.yaw = u.startYaw;
+      u.carryingKind = null;
+      u.carryingAmount = 0;
+      u.task = 'idle';
+      u.root.position.copy(u.pos);
+      u.root.rotation.y = u.yaw;
+      syncCarriedVisuals(u);
+      switchUnitAnim(u, 'idle');
+    }
+    assignInitialRoles();
+  };
+
+  assignInitialRoles();
+
+  return {
+    group,
+    getPositions() {
+      return units.filter((u) => u.alive && u.team === 'blue').map((u) => u.pos);
+    },
+    getUnitCount() {
+      return units.filter((u) => u.alive && u.team === 'blue').length;
+    },
+    getArmyCount() {
+      return units.filter((u) => u.alive && u.team === 'blue' && u.unitType !== 'worker').length;
+    },
+    getFoodUsed(team = 'blue') {
+      let total = 0;
+      for (const u of units) {
+        if (u.alive && u.team === team) total += u.foodCost;
+      }
+      return total;
+    },
+    getSelectedCount() {
+      return units.filter((u) => u.alive && u.team === 'blue' && u.selected).length;
+    },
+    getPrimaryPosition() {
+      const sel = units.find((u) => u.alive && u.team === 'blue' && u.selected);
+      return (sel ?? units.find((u) => u.alive && u.team === 'blue'))?.pos ?? bases.blue.keepDropoffPos;
+    },
+    getPrimaryYaw() {
+      const sel = units.find((u) => u.alive && u.team === 'blue' && u.selected);
+      return (sel ?? units.find((u) => u.alive && u.team === 'blue'))?.yaw ?? 0;
+    },
+    getMode: commands.getMode,
+    setMode: commands.setMode,
+    setUnitScaleMultiplier(mult: number) {
+      world.scaleMultiplier = mult;
+      for (const u of units) {
+        const typeBoost = u.unitType === 'knight' ? 1.08 : 1.0;
+        u.charObj.scale.setScalar(BASE_UNIT_SCALE * world.scaleMultiplier * typeBoost);
+      }
+    },
+    selectAll: selection.selectAll,
+    selectArmy: selection.selectArmy,
+    selectInScreenRect: selection.selectInScreenRect,
+    spawnUnit,
+    assignWorkerToBuild: gathering.assignWorkerToBuild,
+    commandOrSelectAt: commands.commandOrSelectAt,
+    getHpBars(fowQuery) {
+      const bars: HpBarDescriptor[] = [];
+      for (const u of units) {
+        if (!u.alive) continue;
+        if (u.team === 'red' && fowQuery && fowQuery(u.pos.x, u.pos.z).visible < 0.35) continue;
+        const show =
+          u.hp < u.maxHp ||
+          u.team === 'red' ||
+          u.task === 'attack_unit' ||
+          u.task === 'attack_building';
+        if (!show) continue;
+        bars.push({
+          id: `u_${u.id}`,
+          x: u.pos.x,
+          y: u.pos.y + 2.6 * world.scaleMultiplier,
+          z: u.pos.z,
+          hp: u.hp,
+          maxHp: u.maxHp,
+          isEnemy: u.team === 'red',
+          isBuilding: false,
+        });
+      }
+      for (const b of enemyBuildings.buildings) {
+        if (b.destroyed || b.hidden) continue;
+        if (fowQuery && fowQuery(b.x, b.z).visible < 0.35) continue;
+        if (b.hp < b.maxHp || b.isKeep) {
+          bars.push({
+            id: `b_${b.id}`,
+            x: b.x,
+            y: b.y + (b.isKeep ? 11.5 : 7.5),
+            z: b.z,
+            hp: b.hp,
+            maxHp: b.maxHp,
+            isEnemy: b.team === 'red',
+            isBuilding: true,
+          });
+        }
+      }
+      return bars;
+    },
+    getTeamUnits(team) {
+      return units.filter((u) => u.alive && u.team === team);
+    },
+    orderMove: movement.orderMove,
+    orderAttackUnit: combat.assignUnitAttackUnit,
+    orderBuild: gathering.assignUnitToBuildSite,
+    orderGather: gathering.orderGather,
+    isStandingIdle: movement.isStandingIdle,
+    resetStart,
+    update(dt, elapsed, fowQuery) {
+      const showHalo =
+        sharedUniforms.uFogOfWarEnabled.value > 0.5 && sharedUniforms.uFogOfWarHexMode.value < 0.5;
+
+      combat.updateTowers();
+
+      for (let i = units.length - 1; i >= 0; i--) {
+        if (!units[i].alive && units[i].deathTimer <= 0) {
+          removeUnit(units[i]);
+          units.splice(i, 1);
+        }
+      }
+      for (let i = 0; i < units.length; i++) {
+        const u = units[i];
+        u.mixer.update(dt);
+
+        if (!u.alive) {
+          u.deathTimer -= dt;
+          if (u.deathTimer <= 0) {
+            u.root.visible = false;
+          } else if (u.deathTimer < 0.8) {
+            u.root.position.y -= dt * 1.4;
+          }
+          continue;
+        }
+
+        // Strict Fog of War visibility for enemy Red units!
+        if (u.team === 'red') {
+          const vis = fowQuery ? fowQuery(u.pos.x, u.pos.z).visible : 1.0;
+          u.root.visible = vis > 0.35;
+        }
+
+        updateUnit(u, dt);
+      }
+
+      resolveCollisions();
+
+      // Sync final resolved positions, heights & visual rings to 3D scene
+      for (let i = 0; i < units.length; i++) {
+        const u = units[i];
+        if (!u.alive) continue;
+        const groundY = Math.max(WATER_Y + 0.08, map.getTerrainHeight(u.pos.x, u.pos.z));
+        u.pos.y += (groundY - u.pos.y) * Math.min(1, dt * 14);
+        u.root.position.copy(u.pos);
+        u.root.rotation.y = u.yaw;
+
+        u.selectionRing.scale.setScalar(
+          world.scaleMultiplier * (1.0 + Math.sin(elapsed * 4.5 + i) * 0.045)
+        );
+        u.visionRing.visible = u.team === 'blue' && showHalo;
+      }
+
+      combat.updateArrows(dt);
+      effects.update(dt);
+    },
+  };
+}

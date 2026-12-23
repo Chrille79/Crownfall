@@ -4,11 +4,11 @@ import {
   STARTING_RESOURCES,
   UNIT_COSTS,
   type GameUnit,
-  type LumberjackSystem,
+  type UnitSystem,
   type ResourceKind,
   type TeamBase,
   type UnitType,
-} from './lumberjack';
+} from './units/types';
 import type { HexNavigation, WorldMapData } from './worldMap';
 
 /**
@@ -50,7 +50,7 @@ const dist = (a: Point, b: Point) => Math.hypot(a.x - b.x, a.z - b.z);
 export function createAiPlayer(
   map: WorldMapData,
   nav: HexNavigation,
-  units: LumberjackSystem,
+  units: UnitSystem,
   buildings: EnemyBuildingsManager,
   base: TeamBase,
   startFoodCapacity: number

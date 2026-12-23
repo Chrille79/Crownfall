@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { AssetBank } from './assets';
-import type { UnitTeam } from './lumberjack';
+import type { UnitTeam } from './units/types';
 
 /** Any destructible building. Both teams' buildings live in the same manager; check `team`. */
 export interface EnemyBuilding {
