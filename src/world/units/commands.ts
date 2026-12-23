@@ -3,6 +3,7 @@ import { WATER_Y } from '../mapData';
 import type { UnitCombat } from './combat';
 import type { UnitEffects } from './effects';
 import type { UnitGathering } from './gathering';
+import type { UnitHealing } from './healing';
 import type { UnitMovement } from './movement';
 import type { UnitSelection } from './selection';
 import type { FowQuery, GameUnit, WorkerCommandMode } from './types';
@@ -25,7 +26,8 @@ export function createUnitCommands(
     assignUnitToTree,
     canReachTree,
     sendUnitToDeliver,
-  }: UnitGathering
+  }: UnitGathering,
+  { orderHeal }: UnitHealing
 ) {
   const { bases, economyNodes, enemyBuildings, getUnitRadius, map, treeManager, units } = world;
 
@@ -50,6 +52,29 @@ export function createUnitCommands(
         assignNextByRole(u, mode);
       }
     }
+  };
+
+  // Priests don't fight: they come along and stay a few steps behind
+  const followToFight = (u: GameUnit, x: number, z: number) => {
+    const d = Math.hypot(u.pos.x - x, u.pos.z - z);
+    const back = Math.min(d, 10) / (d || 1);
+    orderMove(u, x + (u.pos.x - x) * back, z + (u.pos.z - z) * back);
+  };
+
+  /** The closest selected priest treats the wounded friend that was clicked. Returns that priest. */
+  const healAt = (x: number, z: number, targets: GameUnit[]): GameUnit | null => {
+    const priests = targets.filter((u) => u.unitType === 'priest');
+    if (priests.length === 0) return null;
+    const reach = 2.05 * world.scaleMultiplier;
+    const distTo = (u: GameUnit) => Math.hypot(u.pos.x - x, u.pos.z - z);
+    const patient = units
+      .filter((u) => u.alive && u.team === 'blue' && u.hp < u.maxHp && distTo(u) < reach)
+      .sort((a, b) => distTo(a) - distTo(b))[0];
+    // In the middle of a fight the click may be meant for the foe
+    if (!patient || findNearestEnemyUnit(x, z, 'blue', distTo(patient))) return null;
+    const healer = priests.sort((a, b) => distTo(a) - distTo(b)).find((u) => orderHeal(u, patient));
+    if (healer) showPing('#4ade80', patient.pos.x, patient.pos.y + 0.25, patient.pos.z);
+    return healer ?? null;
   };
 
   const commandOrSelectAt = (
@@ -84,8 +109,17 @@ export function createUnitCommands(
       }
     }
 
-    const targets = getSelectedBlueUnits();
+    let targets = getSelectedBlueUnits();
     if (targets.length === 0) return;
+
+    const healer = healAt(clampedX, clampedZ, targets);
+    if (healer) {
+      targets = targets.filter((u) => u !== healer);
+      if (targets.length === 0) {
+        soundManager.playUI('orderMove');
+        return;
+      }
+    }
 
     // 2. Clicked an ENEMY RED UNIT -> Attack order!
     const clickedEnemy = findNearestEnemyUnit(
@@ -100,7 +134,8 @@ export function createUnitCommands(
       soundManager.playUI('orderAttack');
       for (const u of targets) {
         u.guardPos = null; // Explicit order: hold the ground where the fight ends
-        assignUnitAttackUnit(u, clickedEnemy);
+        if (u.unitType === 'priest') followToFight(u, clickedEnemy.pos.x, clickedEnemy.pos.z);
+        else assignUnitAttackUnit(u, clickedEnemy);
       }
       return;
     }
@@ -116,7 +151,8 @@ export function createUnitCommands(
       showPing('#ef4444', clickedBuilding.x, clickedBuilding.y + 0.25, clickedBuilding.z);
       soundManager.playUI('orderAttack');
       for (const u of targets) {
-        if (assignUnitAttackBuilding(u, clickedBuilding)) u.guardPos = null;
+        if (u.unitType === 'priest') followToFight(u, clickedBuilding.x, clickedBuilding.z);
+        else if (assignUnitAttackBuilding(u, clickedBuilding)) u.guardPos = null;
         else orderMove(u, clickedBuilding.x, clickedBuilding.z);
       }
       return;
@@ -214,16 +250,23 @@ export function createUnitCommands(
     const spacing = Math.max(2.15, getUnitRadius() * 2.55);
     const cols = Math.ceil(Math.sqrt(targets.length));
     const rows = Math.ceil(targets.length / cols);
-    for (let i = 0; i < targets.length; i++) {
-      const u = targets[i];
+    const slots = targets.map((_, i) => {
       const col = i % cols;
       const row = Math.floor(i / cols);
       const ox = targets.length === 1 ? 0 : (col - (cols - 1) * 0.5) * spacing;
       const oz = targets.length === 1 ? 0 : (row - (rows - 1) * 0.5) * spacing;
       const fx = Math.max(-map.halfMap + 4, Math.min(map.halfMap - 4, clampedX + ox));
       const fz = Math.max(-map.halfMap + 4, Math.min(map.halfMap - 4, clampedZ + oz));
-      orderMove(u, fx, fz);
+      return { x: fx, z: fz };
+    });
+    // Priests get the places nearest to where the group comes from
+    const fromX = targets.reduce((s, u) => s + u.pos.x, 0) / targets.length;
+    const fromZ = targets.reduce((s, u) => s + u.pos.z, 0) / targets.length;
+    if (targets.some((u) => u.unitType === 'priest')) {
+      slots.sort((a, b) => Math.hypot(b.x - fromX, b.z - fromZ) - Math.hypot(a.x - fromX, a.z - fromZ));
+      targets.sort((a, b) => Number(a.unitType === 'priest') - Number(b.unitType === 'priest'));
     }
+    targets.forEach((u, i) => orderMove(u, slots[i].x, slots[i].z));
   };
 
   return { getMode: () => activeMode, setMode, commandOrSelectAt };

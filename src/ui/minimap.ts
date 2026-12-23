@@ -155,7 +155,13 @@ export function createMinimap(
           }
         }
         fowCtx.putImageData(fowImg, 0, 0);
+        // The sea around the map is no secret, so its shape shows from the start
+        ctx.save();
+        ctx.beginPath();
+        for (const [x, z] of currentMap.outline) ctx.lineTo(...worldToPx(x, z));
+        ctx.clip();
         ctx.drawImage(fowCanvas, 0, 0, SIZE, SIZE);
+        ctx.restore();
       }
 
       // Draw bases & gold mines (enemy landmarks stay hidden until explored!)

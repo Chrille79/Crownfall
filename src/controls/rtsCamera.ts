@@ -20,7 +20,7 @@ export function createRTSCamera(
   canLeftPan?: () => boolean
 ): RTSCameraController {
   let activePresets: MapCameraPreset[] = [];
-  let panBound = 54;
+  let panBound = { x: 54, z: 54 };
   let maxDist = 94;
   let sampleHeight = (_x: number, _z: number) => 2.0;
 
@@ -51,8 +51,8 @@ export function createRTSCamera(
   const rightVec = new THREE.Vector3();
 
   const clampState = () => {
-    desiredTarget.x = Math.max(-panBound, Math.min(panBound, desiredTarget.x));
-    desiredTarget.z = Math.max(-panBound, Math.min(panBound, desiredTarget.z));
+    desiredTarget.x = Math.max(-panBound.x, Math.min(panBound.x, desiredTarget.x));
+    desiredTarget.z = Math.max(-panBound.z, Math.min(panBound.z, desiredTarget.z));
     desiredDistance = Math.max(MIN_DIST, Math.min(maxDist, desiredDistance));
     desiredPitch = Math.max(MIN_PITCH, Math.min(MAX_PITCH, desiredPitch));
   };
@@ -170,7 +170,10 @@ export function createRTSCamera(
   return {
     configureForMap(map: WorldMapData) {
       activePresets = map.cameraPresets;
-      panBound = map.halfMap - 8;
+      panBound = {
+        x: Math.max(...map.outline.map(([x]) => x)) - 8,
+        z: Math.max(...map.outline.map(([, z]) => z)) - 8,
+      };
       maxDist = map.maxCameraDist;
       sampleHeight = map.getTerrainHeight;
       const def = activePresets.find((p) => p.id === map.defaultCameraId) ?? activePresets[0];

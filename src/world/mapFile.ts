@@ -1,6 +1,6 @@
 import type { MapBuildingKind, MineOwner } from './gameRules';
 import { MAP_BUILDINGS, MINE_MODELS, PLAYER_MINE_VISION } from './gameRules';
-import { HEX_NEIGHBOR_DIRS, HexBiome, HexCell, LEVEL_TO_METERS, hexKey, hexToWorld } from './mapData';
+import { HEX_NEIGHBOR_DIRS, HEX_R, HexBiome, HexCell, LEVEL_TO_METERS, SQRT3, hexKey, hexToWorld } from './mapData';
 import type { UnitTeam } from './units/types';
 import {
   DayCycleConfig,
@@ -34,12 +34,19 @@ export interface MapRow {
   level: string; // Height in half levels, base 36: '2' is the ordinary meadow, '4' one cliff up
 }
 
+/**
+ * The shape of a map that isn't square. The world is always a square of `size` metres; whatever lies
+ * outside the outline is open sea. A hexagon has corners to the east and west.
+ */
+export type MapOutline = { shape: 'rect'; width: number; depth: number } | { shape: 'hex' };
+
 export interface MapFile {
   format: number;
   id: string;
   name: string;
   subtitle: string;
-  size: number; // Metres along each side
+  size: number; // Metres along each side, or the longest one
+  outline?: MapOutline; // Square without it
   seed: number; // Placement of grass, pebbles and other decoration
   rows: MapRow[];
   /** Each road is a chain of neighbouring hexes. */
@@ -85,6 +92,12 @@ export function parseMapFile(data: unknown): MapFile {
   if (file.format !== MAP_FILE_FORMAT) fail(`format ${file.format} is not supported (expected ${MAP_FILE_FORMAT})`);
   if (!file.id || !file.name) fail('id and name are required');
   if (!(file.size > 0)) fail('size must be positive');
+  const { outline } = file;
+  if (outline && outline.shape !== 'hex') {
+    if (outline.shape !== 'rect') fail(`unknown outline "${(outline as { shape: unknown }).shape}"`);
+    if (!(outline.width > 0 && outline.depth > 0)) fail('outline needs a width and a depth');
+    if (Math.max(outline.width, outline.depth) !== file.size) fail('size must be the longest side of the outline');
+  }
   for (const key of ['rows', 'roads', 'cameras', 'buildings', 'goldMines', 'stones', 'units', 'props', 'torches', 'clearings'] as const) {
     if (!Array.isArray(file[key])) fail(`${key} must be a list`);
   }
@@ -118,6 +131,36 @@ export function parseMapFile(data: unknown): MapFile {
     if (count('lumbermill') > 1) fail(`${team} can start with only one lumber mill`);
   }
   return file;
+}
+
+type MapShape = Pick<MapFile, 'size' | 'outline'>;
+
+const EDGE_MARGIN = 4; // Sea between the outermost hexes and the edge of the world
+
+/** Whether a hex belongs to the map, going by its shape. */
+export function isInsideOutline({ size, outline }: MapShape, [q, r]: AxialCoord): boolean {
+  if (outline?.shape === 'hex') {
+    const radius = Math.floor((size / 2 - EDGE_MARGIN) / (SQRT3 * HEX_R));
+    return Math.max(Math.abs(q), Math.abs(r), Math.abs(q + r)) <= radius;
+  }
+  const { x, z } = hexToWorld(q, r);
+  const { width, depth } = outline ?? { width: size, depth: size };
+  return Math.abs(x) <= width / 2 - EDGE_MARGIN && Math.abs(z) <= depth / 2 - EDGE_MARGIN;
+}
+
+export function outlineCorners({ size, outline }: MapShape): [number, number][] {
+  const h = size / 2;
+  if (outline?.shape === 'hex') {
+    const d = (h * SQRT3) / 2;
+    return [[h, 0], [h / 2, d], [-h / 2, d], [-h, 0], [-h / 2, -d], [h / 2, -d]];
+  }
+  const [x, z] = outline ? [outline.width / 2, outline.depth / 2] : [h, h];
+  return [[x, z], [-x, z], [-x, -z], [x, -z]];
+}
+
+export function describeSize({ size, outline }: MapShape): string {
+  if (outline?.shape === 'hex') return `hexagon ${size} m`;
+  return `${outline?.width ?? size}×${outline?.depth ?? size} m`;
 }
 
 function edgeBetween(a: AxialCoord, b: AxialCoord): number {
@@ -251,6 +294,8 @@ export function createMapFromFile(file: MapFile): WorldMapData {
     subtitle: file.subtitle,
     mapSize: file.size,
     halfMap: file.size / 2,
+    sizeLabel: describeSize(file),
+    outline: outlineCorners(file),
     hexCells,
     getHexCell: getCell,
     getHexNeighbor: getNeighbor,

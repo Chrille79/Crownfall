@@ -217,7 +217,7 @@
           <button data-cmd-tab="build" class="cmd-tab active">🔨 Bygg</button>
           <button data-cmd-tab="train" class="cmd-tab">🏰 Träna</button>
           <button id="btn-idle-workers" class="cmd-tab cmd-idle-btn hidden" title="Hoppa till nästa arbetare utan jobb">💤 Lediga (0)</button>
-          <button id="btn-select-army" class="cmd-tab cmd-army-btn" title="Markera alla Riddare & Bågskyttar">⚔️ Armé (0)</button>
+          <button id="btn-select-army" class="cmd-tab cmd-army-btn" title="Markera alla Riddare, Bågskyttar & Präster">⚔️ Armé (0)</button>
         </div>
         <div class="cmd-grid" id="cmd-panel-build">
           <button data-build="farm" class="cmd-btn" title="Ger +6 Mat + 2 vetefält">
@@ -231,6 +231,10 @@
           <button data-build="archeryrange" class="cmd-btn" title="Tränar Bågskyttar">
             <span class="cmd-title">🏹 Skyttebana</span>
             <span class="cmd-cost">60🪵</span>
+          </button>
+          <button data-build="church" class="cmd-btn" title="Tränar Präster som läker skadade">
+            <span class="cmd-title">⛪ Kyrka</span>
+            <span class="cmd-cost">60🪵 60🪨</span>
           </button>
           <button data-build="tower" class="cmd-btn" title="Skjuter på fiender och ger stor sikt">
             <span class="cmd-title">🏰 Vakttorn</span>
@@ -254,6 +258,10 @@
           <button data-train="archer" class="cmd-btn" title="Kräver byggd Kasern — snabb bågskytt">
             <span class="cmd-title">🏹 Bågskytt</span>
             <span class="cmd-cost">80🪙 30🪵 · 1🌾</span>
+          </button>
+          <button data-train="priest" class="cmd-btn" title="Kräver byggd Kyrka — läker skadade">
+            <span class="cmd-title">✨ Präst</span>
+            <span class="cmd-cost">110🪙 · 1🌾</span>
           </button>
         </div>
         <div id="training-strip"></div>

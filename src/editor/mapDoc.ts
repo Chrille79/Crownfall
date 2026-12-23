@@ -1,5 +1,5 @@
 import { HEX_NEIGHBOR_DIRS, hexKey, hexToWorld, worldToHex } from '../world/mapData';
-import { type AxialCoord, MAP_FILE_FORMAT, type MapFile, type MapRow } from '../world/mapFile';
+import { type AxialCoord, MAP_FILE_FORMAT, type MapFile, type MapOutline, type MapRow, describeSize, isInsideOutline } from '../world/mapFile';
 
 // ============================================================================
 // THE MAP BEING EDITED
@@ -27,6 +27,7 @@ export interface MapState {
   name: string;
   subtitle: string;
   size: number;
+  outline?: MapOutline;
   seed: number;
   cells: ReadonlyMap<string, EditCell>;
   roads: readonly AxialCoord[][];
@@ -59,6 +60,7 @@ export function stateFromFile(file: MapFile): MapState {
     name: file.name,
     subtitle: file.subtitle,
     size: file.size,
+    outline: file.outline,
     seed: file.seed,
     cells,
     roads: file.roads,
@@ -99,6 +101,7 @@ export function stateToFile(state: MapState): MapFile {
     name: state.name,
     subtitle: state.subtitle,
     size: state.size,
+    ...(state.outline && { outline: state.outline }),
     seed: state.seed,
     cameras: state.cameras,
     rows,
@@ -235,11 +238,6 @@ export function findTwin(state: MapState, sym: Symmetry, item: Item): Item | nul
 }
 
 // ---------------------------------------------------------------- Hexes
-
-export function isInsideMap(size: number, [q, r]: AxialCoord): boolean {
-  const { x, z } = hexToWorld(q, r);
-  return Math.max(Math.abs(x), Math.abs(z)) <= size / 2 - 4;
-}
 
 export function hexesWithin([cq, cr]: AxialCoord, radius: number): AxialCoord[] {
   const out: AxialCoord[] = [];
@@ -489,14 +487,19 @@ export function removeItems(state: MapState, removed: (Item | null)[]): MapState
 // ---------------------------------------------------------------- A new map
 
 export const MAP_SIZES = [140, 180, 220, 260];
+export const HEX_MAP_SIZES = [180, 220, 260]; // Two bases need the room
 
 /** An island with two finished bases, so that a new map can be played right away. */
-export function createNewMap(name: string, size: number): MapState {
+export function createNewMap(name: string, shape: Pick<MapState, 'size' | 'outline'>): MapState {
+  const { size, outline } = shape;
+  const isHex = outline?.shape === 'hex';
   const half = size / 2;
+  const { width, depth } = outline?.shape === 'rect' ? outline : { width: size, depth: size };
   const reach = Math.ceil(size / 4) + 2;
-  const inside = hexesWithin([0, 0], reach * 2).filter((h) => isInsideMap(size, h));
+  const inside = hexesWithin([0, 0], reach * 2).filter((h) => isInsideOutline(shape, h));
   const keys = inside.map((h) => hexKey(...h));
-  const [kx, kz] = [-(half - 34), half - 38];
+  // In opposite corners
+  const [kx, kz] = isHex ? [-(half - 34), 0] : [-(width / 2 - 34), depth / 2 - 38];
   const camera = (id: string, label: string, x: number, z: number, distance: number) => ({
     id,
     label,
@@ -508,8 +511,9 @@ export function createNewMap(name: string, size: number): MapState {
   let state: MapState = {
     id: '',
     name,
-    subtitle: `Egen karta · ${size}×${size} m`,
+    subtitle: `Egen karta · ${describeSize(shape)}`,
     size,
+    outline,
     seed: Math.floor(Math.random() * 100000),
     cells: new Map(),
     roads: [],
@@ -537,7 +541,7 @@ export function createNewMap(name: string, size: number): MapState {
     { kind: 'buildings', data: { kind: 'lumbermill', team: 'blue', x: kx + 11, z: kz + 6, yaw: 0.58 } },
     { kind: 'buildings', data: { kind: 'farm', team: 'blue', x: kx + 21, z: kz + 2, yaw: 0.55 } },
     newGoldMine('blue', kx - 12, kz - 18, 0.852),
-    newGoldMine('neutral', kx - 6, -kz, 0.9828),
+    isHex ? newGoldMine('neutral', half * -0.15, half * -0.66, 0.2235) : newGoldMine('neutral', kx - 6, -kz, 0.9828),
     stone(-1, -26, 11.2, 0),
     stone(-5, -29, 12.6, 1.25),
     stone(-9, -26, 10.4, 2.5),
@@ -559,9 +563,17 @@ export function createNewMap(name: string, size: number): MapState {
     [kx + 12, kz + 25, 2],
     [kx + 24, kz + 24, 2],
     [kx + 36, kz + 22, 2],
-    [kx - 2, Math.min(kz * 0.1, kz - 45), 3],
-    [kx * 0.1, kz + 6, 3],
-    [kx * 0.45, kz * -0.15, 2],
+    ...((isHex
+      ? [
+          [half * -0.48, half * -0.58, 3],
+          [half * -0.3, half * 0.62, 3],
+          [half * -0.12, half * -0.3, 2],
+        ]
+      : [
+          [kx - 2, Math.min(kz * 0.1, kz - 45), 3],
+          [kx * 0.1, kz + 6, 3],
+          [kx * 0.45, kz * -0.15, 2],
+        ]) as [number, number, number][]),
   ];
   for (const [x, z, radius] of woods) {
     const { q, r } = worldToHex(x, z);

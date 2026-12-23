@@ -202,7 +202,7 @@ async function bootstrap() {
   };
 
   // ---- Training queues. With a building selected the panel is about that one, otherwise about all of them.
-  const TRAINED_IN: Record<UnitType, string> = { worker: 'Slottet', knight: 'en Kasern', archer: 'en Skyttebana' };
+  const TRAINED_IN: Record<UnitType, string> = { worker: 'Slottet', knight: 'en Kasern', archer: 'en Skyttebana', priest: 'en Kyrka' };
   let selectedBuilding: EnemyBuilding | null = null;
   const buildingRing = new THREE.Mesh(
     new THREE.RingGeometry(0.94, 1, 48).rotateX(-Math.PI / 2),
@@ -716,7 +716,7 @@ async function bootstrap() {
     minimap.setMap(map, nav.getTreeCountForCell);
     rebuildCameraButtons(map);
     mapSubtitleEl.textContent = map.subtitle;
-    minimapLabelEl.textContent = `${map.name} · ${map.mapSize}×${map.mapSize} m`;
+    minimapLabelEl.textContent = `${map.name} · ${map.sizeLabel}`;
   };
 
   const startMap = MAPS.find((m) => m.id === START_MAP_ID) ?? MAPS.find((m) => m.id === DEFAULT_MAP_ID) ?? MAPS[0];

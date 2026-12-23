@@ -6,11 +6,13 @@ import type { SharedWorldUniforms } from '../terrain';
 const WORKER_PATH = '/assets/kaykit/adventurers/Characters/gltf/Barbarian.glb';
 const KNIGHT_PATH = '/assets/kaykit/adventurers/Characters/gltf/Knight.glb';
 const RANGER_PATH = '/assets/kaykit/adventurers/Characters/gltf/Ranger.glb';
+const MAGE_PATH = '/assets/kaykit/adventurers/Characters/gltf/Mage.glb';
 const AXE_PATH = '/assets/kaykit/adventurers/Assets/gltf/axe_1handed.gltf';
 const SWORD_PATH = '/assets/kaykit/adventurers/Assets/gltf/sword_1handed.gltf';
 const SHIELD_PATH = '/assets/kaykit/adventurers/Assets/gltf/shield_round_color.gltf';
 const BOW_PATH = '/assets/kaykit/adventurers/Assets/gltf/bow_withString.gltf';
 const ARROW_PATH = '/assets/kaykit/adventurers/Assets/gltf/arrow_bow.gltf';
+const STAFF_PATH = '/assets/kaykit/adventurers/Assets/gltf/staff.gltf';
 const ANIM_GENERAL_PATH = '/assets/kaykit/animation/Animations/gltf/Rig_Medium/Rig_Medium_General.glb';
 const ANIM_MOVE_PATH = '/assets/kaykit/animation/Animations/gltf/Rig_Medium/Rig_Medium_MovementBasic.glb';
 const ANIM_TOOLS_PATH = '/assets/kaykit/animation/Animations/gltf/Rig_Medium/Rig_Medium_Tools.glb';
@@ -26,6 +28,8 @@ export interface CharacterAssets {
   shieldGltf: GLTF;
   bowGltf: GLTF;
   arrowGltf: GLTF;
+  mageGltf: GLTF;
+  staffGltf: GLTF;
   idleClip: THREE.AnimationClip;
   walkClip: THREE.AnimationClip;
   carryWalkClip: THREE.AnimationClip;
@@ -36,6 +40,7 @@ export interface CharacterAssets {
   pickupClip: THREE.AnimationClip;
   meleeClip: THREE.AnimationClip;
   bowClip: THREE.AnimationClip;
+  healClip: THREE.AnimationClip;
   deathClip: THREE.AnimationClip;
 }
 
@@ -58,6 +63,8 @@ export function loadCharacterAssets(): Promise<CharacterAssets> {
       loader.loadAsync(ANIM_TOOLS_PATH),
       loader.loadAsync(ANIM_MELEE_PATH),
       loader.loadAsync(ANIM_RANGED_PATH),
+      loader.loadAsync(MAGE_PATH),
+      loader.loadAsync(STAFF_PATH),
     ]).then(
       ([
         workerGltf,
@@ -73,6 +80,8 @@ export function loadCharacterAssets(): Promise<CharacterAssets> {
         toolsGltf,
         meleeGltf,
         rangedGltf,
+        mageGltf,
+        staffGltf,
       ]) => {
         const findClip = (clips: THREE.AnimationClip[], name: string) =>
           clips.find((c) => c.name === name) ?? clips[0];
@@ -104,6 +113,8 @@ export function loadCharacterAssets(): Promise<CharacterAssets> {
           shieldGltf,
           bowGltf,
           arrowGltf,
+          mageGltf,
+          staffGltf,
           idleClip: findClip(generalGltf.animations, 'Idle_A'),
           walkClip,
           carryWalkClip,
@@ -114,6 +125,7 @@ export function loadCharacterAssets(): Promise<CharacterAssets> {
           pickupClip: findClip(generalGltf.animations, 'PickUp'),
           meleeClip: findClip(meleeGltf.animations, 'Melee_1H_Attack_Chop'),
           bowClip: findClip(rangedGltf.animations, 'Ranged_Bow_Release'),
+          healClip: findClip(rangedGltf.animations, 'Ranged_Magic_Spellcasting'),
           deathClip: findClip(generalGltf.animations, 'Death_A'),
         };
       }

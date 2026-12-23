@@ -29,6 +29,7 @@ export const MAP_FILE_ASSETS: string[] = [
   // Built by the AI player
   'buildings/red/building_barracks_red.gltf',
   'buildings/red/building_archeryrange_red.gltf',
+  'buildings/red/building_church_red.gltf',
 ];
 
 /** Puts everything in a map file on the ground, for any map. */

@@ -6,7 +6,7 @@ import type { GroundLog, HarvestableTree } from '../treeManager';
 
 export type ResourceKind = 'wood' | 'stone' | 'gold';
 export type WorkerCommandMode = 'idle' | 'wood' | 'stone' | 'gold';
-export type UnitType = 'worker' | 'knight' | 'archer';
+export type UnitType = 'worker' | 'knight' | 'archer' | 'priest';
 export type UnitTeam = 'blue' | 'red';
 
 export const UNIT_COSTS: Record<
@@ -16,6 +16,7 @@ export const UNIT_COSTS: Record<
   worker: { gold: 50, wood: 0, food: 1, trainSeconds: 12, label: 'Arbetare', icon: '🪓' },
   knight: { gold: 90, wood: 20, food: 2, trainSeconds: 20, label: 'Riddare', icon: '🛡️' },
   archer: { gold: 80, wood: 30, food: 1, trainSeconds: 16, label: 'Bågskytt', icon: '🏹' },
+  priest: { gold: 110, wood: 0, food: 1, trainSeconds: 20, label: 'Präst', icon: '✨' },
 };
 
 export const STARTING_RESOURCES: Record<ResourceKind, number> = { wood: 100, stone: 50, gold: 250 };
@@ -54,6 +55,7 @@ export type UnitTask =
   | 'carrying'
   | 'attack_unit'
   | 'attack_building'
+  | 'heal'
   | 'dead';
 
 export type AnimKey =
@@ -67,6 +69,7 @@ export type AnimKey =
   | 'pickup'
   | 'melee'
   | 'bow'
+  | 'heal'
   | 'death';
 
 export type FowQuery = (x: number, z: number) => { explored: number; visible: number };
@@ -119,6 +122,8 @@ export interface GameUnit {
   targetSite: ConstructionSite | null;
   targetEnemyUnit: GameUnit | null;
   targetEnemyBuilding: EnemyBuilding | null;
+  targetPatient: GameUnit | null; // The friend a priest is healing
+  healOrdered: boolean; // By the player, so it is followed anywhere
   pendingLog: GroundLog | null;
   pickupTimer: number;
   miningHits: number;

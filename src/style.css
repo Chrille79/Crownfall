@@ -627,7 +627,7 @@ body,
 
 .cmd-grid {
   display: flex;
-  gap: 7px;
+  gap: 5px;
 }
 
 .cmd-btn {
@@ -637,7 +637,7 @@ body,
   background: rgba(255, 255, 255, 0.05);
   color: var(--text-primary);
   border-radius: 8px;
-  padding: 7px 9px;
+  padding: 7px;
   cursor: pointer;
   display: flex;
   flex-direction: column;

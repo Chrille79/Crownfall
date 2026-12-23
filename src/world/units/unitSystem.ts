@@ -8,6 +8,7 @@ import { createUnitCombat } from './combat';
 import { createUnitCommands } from './commands';
 import { createUnitEffects } from './effects';
 import { createUnitGathering } from './gathering';
+import { createUnitHealing } from './healing';
 import { createUnitMovement } from './movement';
 import { createUnitSelection } from './selection';
 import type { FowQuery, HpBarDescriptor, UnitSystem, UnitType } from './types';
@@ -30,8 +31,9 @@ export async function buildUnitSystem(deps: UnitSystemDeps): Promise<UnitSystem>
   const movement = createUnitMovement(world, factory);
   const combat = createUnitCombat(world, factory, effects, selection, movement);
   const gathering = createUnitGathering(world, factory, effects, selection, movement);
-  const commands = createUnitCommands(world, factory, effects, selection, movement, combat, gathering);
-  const updateUnit = createUnitBehavior(world, factory, movement, combat, gathering);
+  const healing = createUnitHealing(world, factory, effects, movement);
+  const commands = createUnitCommands(world, factory, effects, selection, movement, combat, gathering, healing);
+  const updateUnit = createUnitBehavior(world, factory, movement, combat, gathering, healing);
   const resolveCollisions = createCollisionSolver(world, factory, movement);
 
   const { createUnitInstance, removeUnit, switchUnitAnim, syncCarriedVisuals } = factory;

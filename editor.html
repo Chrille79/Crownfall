@@ -69,7 +69,16 @@
         <form method="dialog">
           <h2>Ny karta</h2>
           <label>Namn <input id="ed-new-name" type="text" maxlength="40" value="Min karta" /></label>
-          <label>Storlek <select id="ed-new-size"></select></label>
+          <label>Form
+            <select id="ed-new-shape">
+              <option value="rect">Rektangel</option>
+              <option value="hex">Hexagon</option>
+            </select>
+          </label>
+          <div class="cam-grid">
+            <label>Bredd <select id="ed-new-width"></select></label>
+            <label>Höjd <select id="ed-new-depth"></select></label>
+          </div>
           <p>Kartan börjar som en ö med två färdiga baser.</p>
           <div class="cam-grid">
             <button type="button" id="ed-new-cancel" class="cam-btn">Avbryt</button>

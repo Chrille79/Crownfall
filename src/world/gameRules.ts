@@ -11,13 +11,14 @@ export const MAX_TRAINING_QUEUE = 5; // Per building
 export type MapBuildingKind = 'keep' | 'farm' | 'tower' | 'lumbermill';
 
 export const BUILDING_STATS: Record<
-  MapBuildingKind | 'barracks' | 'archeryrange',
+  MapBuildingKind | 'barracks' | 'archeryrange' | 'church',
   { maxHp: number; foodBonus: number; trains?: UnitType }
 > = {
   keep: { maxHp: 6400, foodBonus: 0, trains: 'worker' },
   farm: { maxHp: 625, foodBonus: 6 },
   barracks: { maxHp: 1250, foodBonus: 0, trains: 'knight' },
   archeryrange: { maxHp: 1000, foodBonus: 0, trains: 'archer' },
+  church: { maxHp: 1000, foodBonus: 0, trains: 'priest' },
   tower: { maxHp: 1000, foodBonus: 0 },
   lumbermill: { maxHp: 700, foodBonus: 0 },
 };

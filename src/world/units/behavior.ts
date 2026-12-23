@@ -2,6 +2,7 @@ import { WATER_Y } from '../mapData';
 import { FOREST_BLOCK_TREE_COUNT } from '../worldMap';
 import type { UnitCombat } from './combat';
 import type { UnitGathering } from './gathering';
+import type { UnitHealing } from './healing';
 import type { UnitMovement } from './movement';
 import type { GameUnit } from './types';
 import type { UnitFactory } from './unitFactory';
@@ -13,7 +14,8 @@ export function createUnitBehavior(
   { switchUnitAnim }: UnitFactory,
   { moveUnitStep, stopMoving }: UnitMovement,
   { assignUnitAttackUnit, fightBuilding, fightUnit, findFoeToEngage, lookForFight }: UnitCombat,
-  { pickUpLog, repickStandPoint, work }: UnitGathering
+  { pickUpLog, repickStandPoint, work }: UnitGathering,
+  { heal, holdBehindFight, lookForPatient }: UnitHealing
 ) {
   const { getUnitRadius, map, nav } = world;
 
@@ -93,7 +95,7 @@ export function createUnitBehavior(
         moveUnitStep(u, u.moveTarget.x, u.moveTarget.z, spd, dt);
 
         // Soldiers walking past an enemy auto-engage if very close (< 9m)!
-        if (u.task === 'walk' && u.unitType !== 'worker') {
+        if (u.task === 'walk' && u.unitType !== 'worker' && u.unitType !== 'priest') {
           const bumpEnemy = findFoeToEngage(u, 8.5);
           if (bumpEnemy) assignUnitAttackUnit(u, bumpEnemy);
         }
@@ -117,8 +119,14 @@ export function createUnitBehavior(
   return (u: GameUnit, dt: number) => {
     if (u.attackCooldown > 0) u.attackCooldown = Math.max(0, u.attackCooldown - dt);
 
+    if (u.unitType === 'priest') {
+      if (u.task === 'idle') lookForPatient(u);
+      if (u.task === 'heal') return heal(u, dt);
+      if (u.task === 'walk' && holdBehindFight(u)) return;
+    }
+
     // Auto-aggro for idle soldiers & Red defenders!
-    if (u.task === 'idle' && u.unitType !== 'worker') lookForFight(u);
+    if (u.task === 'idle' && u.unitType !== 'worker' && u.unitType !== 'priest') lookForFight(u);
 
     if (u.task === 'attack_unit') fightUnit(u, dt);
     else if (u.task === 'attack_building') fightBuilding(u, dt);
