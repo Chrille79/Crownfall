@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import * as SkeletonUtils from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { enhanceStylizedMaterial } from '../assets';
 import { WATER_Y } from '../mapData';
@@ -177,11 +178,72 @@ export function createUnitFactory(world: UnitWorld) {
     });
   };
 
+  /** The body with its weapons in hand as one mesh with one texture, to draw each soldier in one go. */
+  const armedBodies = new Map<string, THREE.BufferGeometry>();
+  const armBody = (
+    root: THREE.Object3D,
+    teamSwap: { unitType: UnitType; faction: UnitTeam },
+    weapons: { scene: THREE.Object3D; hand: 'l' | 'r'; turn?: number; teamColored?: boolean }[]
+  ) => {
+    const body = root.getObjectByName('Body') as THREE.SkinnedMesh;
+    const cacheKey = `${teamSwap.unitType}:${teamSwap.faction}`;
+    let armed = armedBodies.get(cacheKey);
+    if (!armed) {
+      const material = body.material as THREE.MeshStandardMaterial;
+      const parts = [{ geometry: body.geometry.clone(), map: material.map }];
+      for (const { scene, hand, turn = 0, teamColored } of weapons) {
+        const weapon = scene.clone(true);
+        enhanceHierarchy(weapon, undefined, teamColored ? teamSwap : undefined);
+        weapon.rotation.z = turn;
+        weapon.updateMatrixWorld(true);
+        const { bones, boneInverses } = body.skeleton;
+        const bone = bones.findIndex((b) => new RegExp(`^handslot\\.?${hand}$`, 'i').test(b.name));
+        weapon.traverse((obj) => {
+          const mesh = obj as THREE.Mesh;
+          if (!mesh.isMesh) return;
+          // Where the weapon is when the skeleton is in its original pose
+          const geometry = mesh.geometry.clone().applyMatrix4(boneInverses[bone].clone().invert().multiply(mesh.matrixWorld));
+          geometry.morphAttributes = {}; // The bow can be drawn, which the game does not use
+          geometry.morphTargetsRelative = false;
+          const count = geometry.attributes.position.count;
+          const skinIndex = new Uint8Array(count * 4);
+          const skinWeight = new Float32Array(count * 4);
+          for (let i = 0; i < count; i++) {
+            skinIndex[i * 4] = bone;
+            skinWeight[i * 4] = 1;
+          }
+          geometry.setAttribute('skinIndex', new THREE.BufferAttribute(skinIndex, 4));
+          geometry.setAttribute('skinWeight', new THREE.BufferAttribute(skinWeight, 4));
+          parts.push({ geometry, map: (mesh.material as THREE.MeshStandardMaterial).map });
+        });
+      }
+
+      // The textures are plain colour gradients, so a quarter of the picture is plenty for each
+      const canvas = document.createElement('canvas');
+      canvas.width = canvas.height = 1024;
+      const ctx = canvas.getContext('2d')!;
+      parts.forEach(({ geometry, map: texture }, i) => {
+        const col = i % 2;
+        const row = i >> 1;
+        ctx.drawImage(texture!.image as CanvasImageSource, col * 512, row * 512, 512, 512);
+        const uv = geometry.attributes.uv;
+        for (let k = 0; k < uv.count; k++) uv.setXY(k, (uv.getX(k) + col) / 2, (uv.getY(k) + row) / 2);
+      });
+      const atlas = new THREE.CanvasTexture(canvas);
+      atlas.flipY = false;
+      atlas.colorSpace = THREE.SRGBColorSpace;
+      material.map = atlas;
+      material.needsUpdate = true;
+      armed = mergeGeometries(parts.map((part) => part.geometry))!;
+      armedBodies.set(cacheKey, armed);
+    }
+    body.geometry = armed;
+  };
+
   const haloMat = new THREE.MeshBasicMaterial({
     color: new THREE.Color('#47c8ff'),
     transparent: true,
     opacity: 0.12,
-    side: THREE.DoubleSide,
     depthWrite: false,
   });
   const ringGeom = new THREE.RingGeometry(0.74, 0.98, 32);
@@ -276,11 +338,9 @@ export function createUnitFactory(world: UnitWorld) {
     unitRoot.add(charClone);
 
     let handSlotR: THREE.Object3D | null = null;
-    let handSlotL: THREE.Object3D | null = null;
     let chestBone: THREE.Object3D | null = null;
     charClone.traverse((obj) => {
       if (!handSlotR && /^handslot\.?r$/i.test(obj.name)) handSlotR = obj;
-      if (!handSlotL && /^handslot\.?l$/i.test(obj.name)) handSlotL = obj;
       if (!chestBone && obj.name === 'chest') chestBone = obj;
     });
 
@@ -328,29 +388,23 @@ export function createUnitFactory(world: UnitWorld) {
       mountCarry(carriedStoneObj, 1.36, -0.22, 0.43);
       mountCarry(carriedGoldObj, 1.36, -0.22, 0.43);
     } else if (unitType === 'knight') {
-      const sword = assets.swordGltf.scene.clone(true);
-      enhanceHierarchy(sword);
-      if (handSlotR) (handSlotR as THREE.Object3D).add(sword);
-
-      const shield = assets.shieldGltf.scene.clone(true);
-      enhanceHierarchy(shield, undefined, { unitType: 'knight', faction: team });
-      if (handSlotL) (handSlotL as THREE.Object3D).add(shield);
+      armBody(charClone, { unitType, faction: team }, [
+        { scene: assets.swordGltf.scene, hand: 'r' },
+        { scene: assets.shieldGltf.scene, hand: 'l', teamColored: true },
+      ]);
     } else if (unitType === 'archer') {
-      const bow = assets.bowGltf.scene.clone(true);
-      enhanceHierarchy(bow, undefined, { unitType: 'archer', faction: team });
-      bow.rotation.z = Math.PI; // The model's string side points forward in the hand slot
-      if (handSlotL) (handSlotL as THREE.Object3D).add(bow);
+      // The model's string side points forward in the hand slot
+      armBody(charClone, { unitType, faction: team }, [
+        { scene: assets.bowGltf.scene, hand: 'l', turn: Math.PI, teamColored: true },
+      ]);
     } else if (unitType === 'priest') {
-      const staff = assets.staffGltf.scene.clone(true);
-      enhanceHierarchy(staff);
-      if (handSlotR) (handSlotR as THREE.Object3D).add(staff);
+      armBody(charClone, { unitType, faction: team }, [{ scene: assets.staffGltf.scene, hand: 'r' }]);
     }
 
     const selectionRingMat = new THREE.MeshBasicMaterial({
       color: new THREE.Color(TEAM_INFO[team].color),
       transparent: true,
       opacity: team === PLAYER_TEAM ? 0.9 : 0.72,
-      side: THREE.DoubleSide,
       depthWrite: false,
       toneMapped: false,
     });
@@ -435,6 +489,7 @@ export function createUnitFactory(world: UnitWorld) {
       selectionRingMat,
       visionRing,
       mixer,
+      animationLag: 0,
       actions,
       activeAnim: 'idle',
       pos: startPos.clone(),

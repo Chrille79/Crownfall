@@ -109,6 +109,8 @@ export interface GameUnit {
   selectionRingMat: THREE.MeshBasicMaterial;
   visionRing: THREE.Mesh;
   mixer: THREE.AnimationMixer;
+  /** Time the animation has yet to catch up with, while nobody sees the unit. */
+  animationLag: number;
   actions: Record<AnimKey, THREE.AnimationAction>;
   activeAnim: AnimKey;
   pos: THREE.Vector3;

@@ -16,6 +16,9 @@ import type { FowQuery, HpBarDescriptor, UnitSystem, UnitTeam, UnitType } from '
 import { createUnitFactory } from './unitFactory';
 import { BASE_UNIT_SCALE, createUnitWorld, type UnitSystemDeps } from './world';
 
+/** Units out of sight move their limbs only every so many frames. Work and blows still follow the animation. */
+const HIDDEN_ANIMATION_INTERVAL = 3;
+
 /** All workers and soldiers of all teams. The modules in this folder each own one part of their behaviour. */
 export async function buildUnitSystem(deps: UnitSystemDeps): Promise<UnitSystem> {
   const { bases, enemyBuildings, map, nav, sharedUniforms } = deps;
@@ -214,6 +217,7 @@ export async function buildUnitSystem(deps: UnitSystemDeps): Promise<UnitSystem>
     isStandingIdle: movement.isStandingIdle,
     resetStart,
     update: (() => {
+      let frame = 0;
       const frustum = new THREE.Frustum();
       const projScreenMatrix = new THREE.Matrix4();
       const cullSphere = new THREE.Sphere(new THREE.Vector3(), 9.0);
@@ -229,6 +233,7 @@ export async function buildUnitSystem(deps: UnitSystemDeps): Promise<UnitSystem>
         }
 
         combat.updateTowers();
+        frame++;
 
         for (let i = units.length - 1; i >= 0; i--) {
           if (!units[i].alive && units[i].deathTimer <= 0) {
@@ -238,7 +243,11 @@ export async function buildUnitSystem(deps: UnitSystemDeps): Promise<UnitSystem>
         }
         for (let i = 0; i < units.length; i++) {
           const u = units[i];
-          u.mixer.update(dt);
+          u.animationLag += dt;
+          if (u.root.visible || (frame + u.id) % HIDDEN_ANIMATION_INTERVAL === 0) {
+            u.mixer.update(u.animationLag);
+            u.animationLag = 0;
+          }
 
           if (!u.alive) {
             u.deathTimer -= dt;

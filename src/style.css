@@ -1027,6 +1027,17 @@ body.in-start-menu :is(#resource-bar, #minimap-wrap, #command-card, #btn-menu, #
   width: 140px;
 }
 
+.menu-card .toggle-row select {
+  width: 140px;
+  padding: 4px 6px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 6px;
+  background: #1a212c;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
 .menu-keys {
   display: grid;
   grid-template-columns: auto 1fr;

@@ -201,6 +201,8 @@ export interface AtmosphereSystem {
   setCloudsVisible: (visible: boolean) => void;
   setSkyboxVisible: (visible: boolean) => void;
   setOceanVisible: (visible: boolean) => void;
+  /** Draws the shadows again only every so many frames. They look the same, but lag a little. */
+  setShadowInterval: (frames: number) => void;
   setMapScale: (shadowExtent: number) => void;
   setMapIsland: (map: WorldMapData) => void;
   update: (
@@ -861,6 +863,8 @@ export function buildAtmosphere(
   };
 
   let lastShadowExtent = baseShadowExtent;
+  let shadowInterval = 1;
+  let shadowFrame = 0;
   const shadowFocusTarget = new THREE.Vector3(0, 0, 0);
 
   const applyToLights = () => {
@@ -970,6 +974,11 @@ export function buildAtmosphere(
     setOceanVisible(visible: boolean) {
       oceanMesh.visible = visible;
     },
+    setShadowInterval(frames: number) {
+      shadowInterval = frames;
+      sunLight.shadow.autoUpdate = frames <= 1;
+      sunLight.shadow.needsUpdate = true;
+    },
     setMapScale(extent: number) {
       baseShadowExtent = extent;
       lastShadowExtent = extent;
@@ -1036,6 +1045,8 @@ export function buildAtmosphere(
         oceanMesh.position.x = camPos.x;
         oceanMesh.position.z = camPos.z;
       }
+
+      if (++shadowFrame % shadowInterval === 0) sunLight.shadow.needsUpdate = true;
 
       // Camera-tracking dynamic shadow frustum (texel-snapped -> crisp shadows near units!)
       if (camTarget && camDist !== undefined) {

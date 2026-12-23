@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { GLTFLoader, type GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { enhanceStylizedMaterial } from '../assets';
 import type { SharedWorldUniforms } from '../terrain';
 
@@ -44,6 +45,32 @@ export interface CharacterAssets {
   deathClip: THREE.AnimationClip;
 }
 
+/**
+ * The characters come as 7-9 loose body parts (arms, legs, head...) that share skeleton and texture.
+ * Every part costs a draw call for the picture and one more for the shadow, so make them one mesh.
+ */
+function mergeBodyParts(scene: THREE.Object3D): void {
+  const parts: THREE.SkinnedMesh[] = [];
+  scene.traverse((obj) => {
+    if ((obj as THREE.SkinnedMesh).isSkinnedMesh) parts.push(obj as THREE.SkinnedMesh);
+  });
+  const [first] = parts;
+  const sameBones = (part: THREE.SkinnedMesh) =>
+    part.material === first.material &&
+    part.parent === first.parent &&
+    part.skeleton.bones.length === first.skeleton.bones.length &&
+    part.skeleton.bones.every((bone, i) => bone === first.skeleton.bones[i]);
+  if (parts.length < 2 || !parts.every(sameBones)) return;
+
+  const geometry = mergeGeometries(parts.map((part) => part.geometry));
+  if (!geometry) return;
+  const body = new THREE.SkinnedMesh(geometry, first.material);
+  body.name = 'Body';
+  body.bind(first.skeleton, first.bindMatrix);
+  first.parent!.add(body);
+  for (const part of parts) part.removeFromParent();
+}
+
 let cachedAssetsPromise: Promise<CharacterAssets> | null = null;
 
 export function loadCharacterAssets(): Promise<CharacterAssets> {
@@ -83,6 +110,7 @@ export function loadCharacterAssets(): Promise<CharacterAssets> {
         mageGltf,
         staffGltf,
       ]) => {
+        for (const gltf of [workerGltf, knightGltf, rangerGltf, mageGltf]) mergeBodyParts(gltf.scene);
         const findClip = (clips: THREE.AnimationClip[], name: string) =>
           clips.find((c) => c.name === name) ?? clips[0];
         const walkClip = findClip(moveGltf.animations, 'Walking_A');

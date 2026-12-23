@@ -12,7 +12,7 @@ export function rememberInputs(ids: string[]): void {
     // Start from the defaults
   }
   for (const id of ids) {
-    const input = document.getElementById(id) as HTMLInputElement;
+    const input = document.getElementById(id) as HTMLInputElement; // Or a select
     const isCheckbox = input.type === 'checkbox';
     const event = isCheckbox ? 'change' : 'input';
     const value = saved[id];

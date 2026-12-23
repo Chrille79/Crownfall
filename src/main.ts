@@ -11,6 +11,7 @@ import { createRTSCamera } from './controls/rtsCamera';
 import { type MapEntry, MAPS as SAVED_MAPS, getDraftEntry, withOpponents } from './maps';
 import { DRAFT_MAP_ID } from './maps/draft';
 import { createGameMenu } from './ui/gameMenu';
+import { type GraphicsSettings, createGraphicsQuality } from './ui/graphicsQuality';
 import { createMinimap } from './ui/minimap';
 import { createPerfBar } from './ui/perfBar';
 import { rememberInputs } from './ui/rememberInputs';
@@ -966,7 +967,8 @@ async function bootstrap() {
   postProcessing.outputNode = colorWithAo.add(activeBloomPass);
 
   // 6. Wire Interactive HUD Controls
-  let ssaoEnabled = true;
+  let ssaoWanted = true;
+  let ssaoEnabled = true; // Wanted, and not turned off by the graphics quality
   let bloomEnabled = true;
   let bloomPassActive = false;
   let cloudsEnabled = true;
@@ -1032,10 +1034,27 @@ async function bootstrap() {
 
   const ssaoToggle = document.getElementById('toggle-ssao') as HTMLInputElement;
   ssaoToggle.addEventListener('change', () => {
-    ssaoEnabled = ssaoToggle.checked;
+    ssaoWanted = ssaoToggle.checked;
+    updateSsao();
+  });
+
+  let graphics: GraphicsSettings;
+  const updateSsao = () => {
+    const enabled = ssaoWanted && graphics.ambientOcclusion;
+    if (enabled === ssaoEnabled) return;
+    ssaoEnabled = enabled;
     uAoBlend.value = ssaoEnabled ? 0.76 : 0.0;
     rebuildPostOutput();
-  });
+  };
+  const graphicsQuality = createGraphicsQuality(
+    document.getElementById('graphics-quality') as HTMLSelectElement,
+    (settings) => {
+      graphics = settings;
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio, settings.maxPixelRatio) * settings.resolutionScale);
+      atmosphere.setShadowInterval(settings.shadowInterval);
+      updateSsao();
+    }
+  );
 
   const bloomToggle = document.getElementById('toggle-bloom') as HTMLInputElement;
   bloomToggle.addEventListener('change', () => {
@@ -1070,7 +1089,7 @@ async function bootstrap() {
   devToggle.addEventListener('change', () => document.body.classList.toggle('dev', devToggle.checked));
 
   // The music player keeps its own settings
-  rememberInputs(['toggle-audio', 'sound-volume', 'toggle-ssao', 'toggle-bloom', 'toggle-clouds', 'toggle-dev']);
+  rememberInputs(['toggle-audio', 'sound-volume', 'graphics-quality', 'toggle-ssao', 'toggle-bloom', 'toggle-clouds', 'toggle-dev']);
 
   const aiToggle = document.getElementById('toggle-ai') as HTMLInputElement;
   aiToggle.addEventListener('change', () => {
@@ -1604,6 +1623,7 @@ async function bootstrap() {
   const tick = (now: number) => {
     requestAnimationFrame(tick);
     perfBar.beginFrame(now);
+    graphicsQuality.frame(now - lastTime);
     const frameDt = Math.max(0, Math.min(0.05, (now - lastTime) / 1000));
     lastTime = now;
     elapsed += frameDt;

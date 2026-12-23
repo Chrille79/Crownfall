@@ -86,7 +86,6 @@ export function createUnitEffects({ group }: UnitWorld) {
   for (let i = 0; i < 84; i++) {
     const m = new THREE.Mesh(chipGeom, chipMats.wood);
     m.visible = false;
-    m.castShadow = true;
     group.add(m);
     chips.push({
       mesh: m,

@@ -299,7 +299,13 @@
           <label class="toggle-row"><span>Ljudeffekter</span><input type="checkbox" id="toggle-audio" checked /></label>
           <label class="toggle-row"><span>Effektvolym</span><input type="range" id="sound-volume" min="0" max="100" value="65" /></label>
           <div class="menu-label">Grafik</div>
-          <label class="toggle-row"><span>Mjuka skuggor i hörn (SSAO)</span><input type="checkbox" id="toggle-ssao" checked /></label>
+          <label class="toggle-row" title="Auto sänker grafiken om spelet går trögt"><span>Grafikkvalitet</span><select id="graphics-quality">
+            <option value="auto" selected>Auto</option>
+            <option value="low">Låg</option>
+            <option value="medium">Mellan</option>
+            <option value="high">Hög</option>
+          </select></label>
+          <label class="toggle-row"><span>Mjuka skuggor i hörn (ej på Låg)</span><input type="checkbox" id="toggle-ssao" checked /></label>
           <label class="toggle-row"><span>Ljussken (Bloom)</span><input type="checkbox" id="toggle-bloom" checked /></label>
           <label class="toggle-row"><span>Molnskuggor</span><input type="checkbox" id="toggle-clouds" checked /></label>
           <div class="menu-label">Övrigt</div>
