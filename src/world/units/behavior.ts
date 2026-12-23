@@ -6,7 +6,7 @@ import type { UnitHealing } from './healing';
 import type { UnitMovement } from './movement';
 import type { GameUnit } from './types';
 import type { UnitFactory } from './unitFactory';
-import { CARRY_SPEED, SOLDIER_SPEED, WALK_SPEED, type UnitWorld } from './world';
+import { CARRY_SPEED, marchSpeed, type UnitWorld } from './world';
 
 /** Decides what a living unit does this frame, based on its task. Returns the per-unit update. */
 export function createUnitBehavior(
@@ -21,6 +21,7 @@ export function createUnitBehavior(
     findFoeToEngage,
     findNearestAttackableBuilding,
     lookForFight,
+    lookForSiegeTarget,
   }: UnitCombat,
   { pickUpLog, repickStandPoint, work }: UnitGathering,
   { heal, holdBehindFight, lookForPatient }: UnitHealing
@@ -99,12 +100,12 @@ export function createUnitBehavior(
         repickStandPoint(u);
       } else {
         switchUnitAnim(u, u.unitType === 'worker' ? 'walk' : 'run');
-        const spd =
-          u.unitType !== 'worker' ? SOLDIER_SPEED : u.carryingKind ? CARRY_SPEED : WALK_SPEED;
-        moveUnitStep(u, u.moveTarget.x, u.moveTarget.z, spd, dt);
+        moveUnitStep(u, u.moveTarget.x, u.moveTarget.z, u.carryingKind ? CARRY_SPEED : marchSpeed(u), dt);
 
         // Attack-Move aggressively engages all enemies & buildings along the route; normal walk only reacts at close bump range!
-        if (u.task === 'walk' && u.unitType !== 'priest') {
+        if (u.task === 'walk' && u.unitType === 'catapult') {
+          if (u.attackMoveGoal) lookForSiegeTarget(u);
+        } else if (u.task === 'walk' && u.unitType !== 'priest') {
           if (u.attackMoveGoal) {
             const foe = findFoeToEngage(u, 17.5);
             if (foe) {

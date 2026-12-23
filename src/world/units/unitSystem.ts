@@ -233,6 +233,7 @@ export async function buildUnitSystem(deps: UnitSystemDeps): Promise<UnitSystem>
           frustum.setFromProjectionMatrix(projScreenMatrix);
         }
 
+        world.fowQuery = fowQuery;
         combat.updateTowers();
         frame++;
 
@@ -296,7 +297,7 @@ export async function buildUnitSystem(deps: UnitSystemDeps): Promise<UnitSystem>
               );
             }
             u.selectionRing.scale.setScalar(
-              world.scaleMultiplier * (1.0 + Math.sin(elapsed * 4.5 + i) * 0.045)
+              world.scaleMultiplier * (u.unitType === 'catapult' ? 1.75 : 1.0) * (1.0 + Math.sin(elapsed * 4.5 + i) * 0.045)
             );
             u.visionRing.visible = u.team === PLAYER_TEAM && showHalo;
           }

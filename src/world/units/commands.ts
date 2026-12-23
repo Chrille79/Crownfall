@@ -270,12 +270,13 @@ export function createUnitCommands(
       const fz = Math.max(-map.halfMap + 4, Math.min(map.halfMap - 4, clampedZ + oz));
       return { x: fx, z: fz };
     });
-    // Priests get the places nearest to where the group comes from
+    // Priests, and catapults behind them, get the places nearest to where the group comes from
+    const rank = (u: GameUnit) => (u.unitType === 'catapult' ? 2 : u.unitType === 'priest' ? 1 : 0);
     const fromX = targets.reduce((s, u) => s + u.pos.x, 0) / targets.length;
     const fromZ = targets.reduce((s, u) => s + u.pos.z, 0) / targets.length;
-    if (targets.some((u) => u.unitType === 'priest')) {
+    if (targets.some((u) => rank(u) > 0)) {
       slots.sort((a, b) => Math.hypot(b.x - fromX, b.z - fromZ) - Math.hypot(a.x - fromX, a.z - fromZ));
-      targets.sort((a, b) => Number(a.unitType === 'priest') - Number(b.unitType === 'priest'));
+      targets.sort((a, b) => rank(a) - rank(b));
     }
     targets.forEach((u, i) => {
       if (isAttackMove && u.unitType !== 'priest') orderAttackMove(u, slots[i].x, slots[i].z);

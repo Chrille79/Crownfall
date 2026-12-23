@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { AssetBank } from './assets';
-import { PLAYER_TEAM, type UnitTeam } from './teams';
+import { MAP_TOWER_LEVEL, TOWER_LEVELS } from './gameRules';
+import { PLAYER_TEAM, type UnitTeam, teamAsset } from './teams';
 import type { UnitType } from './units/types';
 
 /** Any destructible building. Both teams' buildings live in the same manager; check `team`. */
@@ -21,10 +22,12 @@ export interface EnemyBuilding {
   mesh: THREE.Object3D;
   ruinMesh: THREE.Object3D | null;
   shakeTimer: number;
+  towerLevel: number; // From 1, see TOWER_LEVELS
+  upgradeProgress: number | null; // 0..1 while the tower is being upgraded
   towerCooldown: number;
   bountyGold: number;
   foodBonus: number; // Food capacity the owner loses if it falls
-  trains: UnitType | null; // Set once the building is finished
+  trains: UnitType[]; // Set once the building is finished
   rallyPoint: { x: number; z: number } | null; // Where newly trained units march / gather
   hidden: boolean; // Built out of the player's sight and not discovered yet
 }
@@ -45,12 +48,17 @@ export interface EnemyBuildingsManager {
     isTower?: boolean;
     bountyGold?: number;
     foodBonus?: number;
-    trains?: UnitType;
+    trains?: UnitType[];
     hidden?: boolean;
     mesh: THREE.Object3D;
   }) => EnemyBuilding;
   findAtPoint: (x: number, z: number, extraPad?: number, accept?: (b: EnemyBuilding) => boolean) => EnemyBuilding | null;
   findNearestAlive: (x: number, z: number, maxDist?: number, accept?: (b: EnemyBuilding) => boolean) => EnemyBuilding | null;
+  /** What the next level costs, or null if there is none or work on it has already begun. */
+  nextTowerUpgrade: (b: EnemyBuilding) => { wood: number; stone: number; gold: number; seconds: number } | null;
+  /** The tower keeps shooting as before until it is done. Paying is up to the caller. */
+  startTowerUpgrade: (b: EnemyBuilding) => void;
+  onTowerUpgraded: ((b: EnemyBuilding) => void) | null;
   damageBuilding: (b: EnemyBuilding, damage: number) => { destroyedNow: boolean };
   update: (
     dt: number,
@@ -65,7 +73,21 @@ export function createEnemyBuildingsManager(bank: AssetBank): EnemyBuildingsMana
   const buildings: EnemyBuilding[] = [];
   let nextId = 1;
 
-  return {
+  const nextTowerUpgrade: EnemyBuildingsManager['nextTowerUpgrade'] = (b) =>
+    b.isTower && !b.destroyed && b.upgradeProgress === null ? (TOWER_LEVELS[b.towerLevel]?.upgrade ?? null) : null;
+
+  const finishTowerUpgrade = (b: EnemyBuilding) => {
+    const next = TOWER_LEVELS[b.towerLevel++];
+    b.upgradeProgress = null;
+    b.hp += next.maxHp - b.maxHp;
+    b.maxHp = next.maxHp;
+    // The tower stays the same object, since others hold on to it
+    b.mesh.clear();
+    b.mesh.add(...bank.clone(teamAsset(next.asset, b.team)).children);
+    manager.onTowerUpgraded?.(b);
+  };
+
+  const manager: EnemyBuildingsManager = {
     group,
     buildings,
 
@@ -87,10 +109,12 @@ export function createEnemyBuildingsManager(bank: AssetBank): EnemyBuildingsMana
         mesh: params.mesh,
         ruinMesh: null,
         shakeTimer: 0,
+        towerLevel: MAP_TOWER_LEVEL,
+        upgradeProgress: null,
         towerCooldown: 0.4,
         bountyGold: params.bountyGold ?? (params.isKeep ? 150 : 40),
         foodBonus: params.foodBonus ?? 0,
-        trains: params.trains ?? null,
+        trains: params.trains ?? [],
         rallyPoint: null,
         hidden: params.hidden ?? false,
       };
@@ -128,6 +152,12 @@ export function createEnemyBuildingsManager(bank: AssetBank): EnemyBuildingsMana
       return best;
     },
 
+    nextTowerUpgrade,
+    startTowerUpgrade(b) {
+      if (nextTowerUpgrade(b)) b.upgradeProgress = 0;
+    },
+    onTowerUpgraded: null,
+
     damageBuilding(b, damage) {
       if (b.destroyed) return { destroyedNow: false };
       b.hp = Math.max(0, b.hp - damage);
@@ -153,6 +183,10 @@ export function createEnemyBuildingsManager(bank: AssetBank): EnemyBuildingsMana
     update(dt, fowQuery) {
       for (const b of buildings) {
         if (b.towerCooldown > 0) b.towerCooldown = Math.max(0, b.towerCooldown - dt);
+        if (b.upgradeProgress !== null && !b.destroyed) {
+          b.upgradeProgress += dt / TOWER_LEVELS[b.towerLevel].upgrade.seconds;
+          if (b.upgradeProgress >= 1) finishTowerUpgrade(b);
+        }
 
         // Keep unexplored enemy buildings hidden so their silhouette never spoils the enemy base in Fog of War!
         if (!b.destroyed && b.team !== PLAYER_TEAM) {
@@ -182,4 +216,5 @@ export function createEnemyBuildingsManager(bank: AssetBank): EnemyBuildingsMana
       }
     },
   };
+  return manager;
 }

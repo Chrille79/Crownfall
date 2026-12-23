@@ -13,16 +13,65 @@ export type MapBuildingKind = 'keep' | 'farm' | 'tower' | 'lumbermill';
 
 export const BUILDING_STATS: Record<
   MapBuildingKind | 'barracks' | 'archeryrange' | 'church',
-  { maxHp: number; foodBonus: number; trains?: UnitType }
+  { maxHp: number; foodBonus: number; trains?: UnitType[] }
 > = {
-  keep: { maxHp: 6400, foodBonus: 0, trains: 'worker' },
+  keep: { maxHp: 6400, foodBonus: 0, trains: ['worker'] },
   farm: { maxHp: 625, foodBonus: 6 },
-  barracks: { maxHp: 1250, foodBonus: 0, trains: 'knight' },
-  archeryrange: { maxHp: 1000, foodBonus: 0, trains: 'archer' },
-  church: { maxHp: 1000, foodBonus: 0, trains: 'priest' },
-  tower: { maxHp: 1000, foodBonus: 0 },
+  barracks: { maxHp: 1250, foodBonus: 0, trains: ['knight', 'catapult'] },
+  archeryrange: { maxHp: 1000, foodBonus: 0, trains: ['archer'] },
+  church: { maxHp: 1000, foodBonus: 0, trains: ['priest'] },
+  tower: { maxHp: 650, foodBonus: 0 }, // When newly built, see TOWER_LEVELS
   lumbermill: { maxHp: 700, foodBonus: 0 },
 };
+
+export interface TowerLevel {
+  asset: string; // See teamAsset
+  maxHp: number;
+  damage: number;
+  interval: number; // Seconds between arrows
+  range: number;
+  shotHeight: number;
+  vision: number;
+  /** What it takes to get here from the level below. */
+  upgrade: { wood: number; stone: number; gold: number; seconds: number };
+}
+
+/** Every tower that is built starts at the first level. The models all stand on the same stone tower. */
+export const TOWER_LEVELS: TowerLevel[] = [
+  {
+    asset: 'buildings/{team}/building_tower_base_{team}.gltf',
+    maxHp: 650,
+    damage: 8,
+    interval: 1.6,
+    range: 16.5,
+    shotHeight: 5.6,
+    vision: 20,
+    upgrade: { wood: 0, stone: 0, gold: 0, seconds: 0 },
+  },
+  {
+    asset: 'buildings/{team}/building_tower_A_{team}.gltf',
+    maxHp: 1000,
+    damage: 12,
+    interval: 1.45,
+    range: 19.5,
+    shotHeight: 6.6,
+    vision: 24,
+    upgrade: { wood: 20, stone: 30, gold: 0, seconds: 8 },
+  },
+  {
+    asset: 'buildings/{team}/building_tower_B_{team}.gltf',
+    maxHp: 1600,
+    damage: 18,
+    interval: 1.3,
+    range: 22.5,
+    shotHeight: 7.2,
+    vision: 28,
+    upgrade: { wood: 30, stone: 50, gold: 80, seconds: 14 },
+  },
+];
+/** What a team needs a tower of before it can make catapults. */
+export const CATAPULT_TOWER_LEVEL = 3;
+export const MAP_TOWER_LEVEL = 2; // The ones that stand on the map from the start
 
 export interface MapBuildingRules {
   name: string;
@@ -59,7 +108,7 @@ export const MAP_BUILDINGS: Record<MapBuildingKind, MapBuildingRules> = {
   tower: {
     name: 'Vakttorn',
     neuter: true,
-    asset: 'buildings/{team}/building_tower_B_{team}.gltf',
+    asset: TOWER_LEVELS[MAP_TOWER_LEVEL - 1].asset,
     scale: 3.5,
     radius: 3.4,
     clearance: 4.2,

@@ -51,9 +51,11 @@ interface AiSkill {
   maxWorkers: number;
   maxFood: number;
   maxTowers: number;
+  maxTowerLevel: number;
   maxTrainingBuildings: number; // Of each kind
   builders: number; // On the same site
   maxPriests: number;
+  maxCatapults: number;
   misjudgement: number; // How wrong it can be about a rival's defence; 0.5 is up to 50 % off
   focus: number; // Above 1 it mostly takes the best target, below 1 it is more of a lottery
   gangingUp: number; // Appeal of a rival that somebody else is already attacking; 1 makes no difference
@@ -78,7 +80,9 @@ const SKILLS: Record<Difficulty, AiSkill> = {
     maxWorkers: 8,
     maxFood: 28,
     maxTowers: 1,
+    maxTowerLevel: 2,
     maxPriests: 0,
+    maxCatapults: 0,
     misjudgement: 0.8,
     focus: 0.6,
     gangingUp: 0.1,
@@ -99,7 +103,9 @@ const SKILLS: Record<Difficulty, AiSkill> = {
     maxWorkers: 12,
     maxFood: 48,
     maxTowers: 2,
+    maxTowerLevel: 3,
     maxPriests: 2,
+    maxCatapults: 2,
     misjudgement: 0.4,
     focus: 1,
     gangingUp: 0.2,
@@ -120,7 +126,9 @@ const SKILLS: Record<Difficulty, AiSkill> = {
     maxWorkers: 18,
     maxFood: 72,
     maxTowers: 3,
+    maxTowerLevel: 3,
     maxPriests: 4,
+    maxCatapults: 3,
     misjudgement: 0.1,
     focus: 1.5,
     gangingUp: 0.45,
@@ -130,16 +138,19 @@ const SKILLS: Record<Difficulty, AiSkill> = {
 
 const FINISHING_WAVE_SIZE = 8; // Enough to get past towers when the player has no soldiers left
 const SOLDIERS_PER_PRIEST = 4;
+const SOLDIERS_PER_CATAPULT = 5;
+const SIEGE_RANGE = 34; // Catapults this close to a building are, or will soon be, shooting at it
 const EXPAND_GOLD = 260; // Income is outgrowing the training buildings: build one more
 const BASE_THREAT_RANGE = 26;
 const RAID_SIZE = 3; // Fewer than this are left to the towers and the next recruits
-const TOWER_WORTH = 2; // Soldiers
+const TOWER_WORTH = 1; // Soldiers per level
 const GRUDGE = 1.7; // Extra appeal of whoever attacked this team last
 const SAME_AGAIN = 0.6; // Appeal of the rival that was attacked the last time
 
 type Point = { x: number; z: number };
 
-const isSoldier = (u: GameUnit) => u.unitType !== 'worker' && u.unitType !== 'priest';
+const isSoldier = (u: GameUnit) => u.unitType === 'knight' || u.unitType === 'archer';
+const isCatapult = (u: GameUnit) => u.unitType === 'catapult';
 
 const dist = (a: Point, b: Point) => Math.hypot(a.x - b.x, a.z - b.z);
 
@@ -282,6 +293,24 @@ export function createAiPlayer(
     return null;
   };
 
+  /** The tower to improve once nothing has to be built, the weakest first. */
+  const nextTowerUpgrade = (soldiers: GameUnit[]): EnemyBuilding | null => {
+    const towers = buildings.buildings.filter((b) => b.team === team && b.isTower && !b.destroyed);
+    if (soldiers.length < 4 || towers.some((b) => b.upgradeProgress !== null)) return null;
+    const open = towers.filter((b) => b.towerLevel < skill.maxTowerLevel && buildings.nextTowerUpgrade(b));
+    return open.sort((a, b) => a.towerLevel - b.towerLevel)[0] ?? null;
+  };
+
+  const manageTowers = (tower: EnemyBuilding | null) => {
+    const cost = tower && buildings.nextTowerUpgrade(tower);
+    // The gold is for soldiers first
+    if (!cost || resources.wood < cost.wood || resources.stone < cost.stone || resources.gold < cost.gold + UNIT_COSTS.knight.gold) return;
+    resources.wood -= cost.wood;
+    resources.stone -= cost.stone;
+    resources.gold -= cost.gold;
+    buildings.startTowerUpgrade(tower);
+  };
+
   const manageBuildings = (workers: GameUnit[], wanted: BuildingKind | null) => {
     const unfinished = liveSites().filter((s) => !s.completed);
     for (const site of unfinished) {
@@ -299,9 +328,10 @@ export function createAiPlayer(
   };
 
   // ---------------------------------------------------------------- Economy
-  const manageWorkers = (workers: GameUnit[], wanted: BuildingKind | null) => {
+  const manageWorkers = (workers: GameUnit[], wanted: BuildingKind | null, tower: EnemyBuilding | null) => {
     const gatherers = workers.filter((u) => !u.targetSite);
-    const stoneGoal = wanted ? Math.max(40, BUILDING_BLUEPRINTS[wanted].stoneCost) : 40;
+    const towerStone = (tower && buildings.nextTowerUpgrade(tower)?.stone) ?? 0;
+    const stoneGoal = Math.max(40, wanted ? BUILDING_BLUEPRINTS[wanted].stoneCost : towerStone);
     const stone = resources.stone < stoneGoal && gatherers.length >= 4 ? 1 : 0;
     const rest = gatherers.length - stone;
     // Gold pays for units, so it gets the larger share unless one of the stockpiles runs away
@@ -328,29 +358,39 @@ export function createAiPlayer(
 
   const manageTraining = (workers: GameUnit[], army: GameUnit[], wanted: BuildingKind | null) => {
     // One order at a time per building, so that no gold is tied up in a queue
-    const idle = training.getQueues().filter((q) => q.count === 0);
+    const idle = training.getQueues().filter((q) => q.items.length === 0);
     const hasBarracks = hasCompleted('barracks');
     // A bigger workforce first, then workers and soldiers side by side
     const workerGoal = !hasBarracks ? skill.earlyWorkers : Math.min(skill.maxWorkers, skill.earlyWorkers + Math.floor(army.length / 2));
-    const keepQueue = idle.find((q) => q.unitType === 'worker');
-    if (keepQueue && workers.length < workerGoal) training.enqueue(keepQueue.building);
+    const keepQueue = idle.find((q) => q.building.trains.includes('worker'));
+    if (keepQueue && workers.length < workerGoal) training.enqueue(keepQueue.building, 'worker');
 
     // Never spend the wood that an essential building is waiting for
     const reserved = wanted && wanted !== 'tower' && wanted !== 'church' ? BUILDING_BLUEPRINTS[wanted].woodCost : 0;
     const count = (type: UnitType) =>
       army.filter((u) => u.unitType === type).length +
-      training.getQueues().reduce((n, q) => n + (q.unitType === type ? q.count : 0), 0);
-    const priestQueue = idle.find((q) => q.unitType === 'priest');
+      training.getQueues().reduce((n, q) => n + q.items.filter((item) => item === type).length, 0);
+    const priestQueue = idle.find((q) => q.building.trains.includes('priest'));
     const priestGoal = Math.min(skill.maxPriests, Math.floor((count('knight') + count('archer')) / SOLDIERS_PER_PRIEST));
-    if (priestQueue && count('priest') < priestGoal) training.enqueue(priestQueue.building);
+    if (priestQueue && count('priest') < priestGoal) training.enqueue(priestQueue.building, 'priest');
+
+    // A catapult has to be saved up for, so the other soldiers wait. Not when an essential building waits for wood
+    const catapultGoal = Math.min(skill.maxCatapults, Math.floor((count('knight') + count('archer')) / SOLDIERS_PER_CATAPULT));
+    if (reserved === 0 && hasBarracks && training.isUnlocked('catapult') && count('catapult') < catapultGoal) {
+      const barracks = idle.find((q) => q.building.trains.includes('catapult'));
+      if (barracks) training.enqueue(barracks.building, 'catapult');
+      return;
+    }
     const soldiers = idle
-      .filter((q) => q.unitType === 'knight' || q.unitType === 'archer')
+      .flatMap(({ building }) =>
+        building.trains.filter((t) => t === 'knight' || t === 'archer').map((unitType) => ({ unitType, building }))
+      )
       .sort((a, b) => count(a.unitType) - count(b.unitType));
     for (const { unitType, building } of soldiers) {
       const other: UnitType = unitType === 'knight' ? 'archer' : 'knight';
       const canMakeOther = hasCompleted(other === 'knight' ? 'barracks' : 'archeryrange');
       if (canMakeOther && count(unitType) > count(other) + 1) continue; // Keep the army mixed
-      if (resources.wood - UNIT_COSTS[unitType].wood >= reserved) training.enqueue(building);
+      if (resources.wood - UNIT_COSTS[unitType].wood >= reserved) training.enqueue(building, unitType);
     }
   };
 
@@ -371,7 +411,7 @@ export function createAiPlayer(
       const z = goal.z + Math.sin(ang) * spread;
       const spot = nav.resolveReachable(u.pos.x, u.pos.z, x, z);
       if (!spot) return;
-      if (flee || !isSoldier(u)) units.orderMove(u, spot.x, spot.z);
+      if (flee || u.unitType === 'priest') units.orderMove(u, spot.x, spot.z);
       else units.orderAttackMove(u, spot.x, spot.z);
     });
   };
@@ -389,11 +429,11 @@ export function createAiPlayer(
     const ownBuildings = buildings.buildings.filter((b) => b.team === team && !b.destroyed);
     const threats = foes.filter(
       (f) =>
-        ownBuildings.some((b) => dist(b, f.pos) < BASE_THREAT_RANGE) ||
+        ownBuildings.some((b) => dist(b, f.pos) < (isCatapult(f) ? SIEGE_RANGE : BASE_THREAT_RANGE)) ||
         own.some((u) => u.unitType === 'worker' && dist(u.pos, f.pos) < 12)
     );
-    const soldiers = threats.filter(isSoldier);
-    return soldiers.length > 0 ? soldiers : threats;
+    const armed = threats.filter((f) => isSoldier(f) || isCatapult(f));
+    return armed.length > 0 ? armed : threats;
   };
 
   /** Rivals that are still in the game. */
@@ -420,7 +460,7 @@ export function createAiPlayer(
     const closest = Math.max(1, Math.min(...distances));
 
     const appeal = rivals.map((team, i) => {
-      const towers = standing.filter((b) => b.team === team && b.isTower).length;
+      const towers = standing.filter((b) => b.team === team && b.isTower).reduce((sum, b) => sum + b.towerLevel, 0);
       const guess = 1 + (Math.random() * 2 - 1) * skill.misjudgement;
       const defence = (strength(units.getTeamUnits(team).filter(isSoldier)) + towers * TOWER_WORTH * perSoldier) * guess;
       let score = (closest / distances[i]) ** 2 / (0.7 + defence / own) ** 1.5;
@@ -491,6 +531,8 @@ export function createAiPlayer(
     }
     // Whoever has nothing left to fight moves on together
     sendTo(soldiers.filter(units.isStandingIdle), target, target.radius + 4);
+    // Catapults follow at their own pace and stop as soon as something is within range
+    sendTo(group.filter((u) => isCatapult(u) && units.isStandingIdle(u)), target, target.radius + 8);
     escort(group.filter((u) => u.unitType === 'priest'), soldiers, target);
   };
 
@@ -498,7 +540,7 @@ export function createAiPlayer(
     const foes = units.getFoes(team);
     const threats = findThreats(foes, own);
     const threat = nearest(keep, threats, (f) => f.pos);
-    if (threat && isSoldier(threat)) grudge = threat.team;
+    if (threat && (isSoldier(threat) || isCatapult(threat))) grudge = threat.team;
 
     // An attack is not worth losing the base for, unless it has already arrived
     if (threat && wave.size > 0 && skill.defendsHome) {
@@ -517,6 +559,7 @@ export function createAiPlayer(
     if (reserve.length === 0) return;
     const soldiers = reserve.filter(isSoldier);
     const priests = reserve.filter((u) => u.unitType === 'priest');
+    const catapults = reserve.filter(isCatapult);
 
     if (threat) {
       if (soldiers.length > 0) escort(priests, soldiers, threat.pos);
@@ -542,10 +585,11 @@ export function createAiPlayer(
       const target = attackTarget(rally);
       if (!target) return;
       const attackers = skill.attacksWithAll ? soldiers : soldiers.slice(0, wantedSize);
-      wave = new Set([...attackers, ...priests]);
+      wave = new Set([...attackers, ...priests, ...catapults]);
       launchSize = attackers.length;
       wavesLaunched++;
       sendTo(attackers, target, target.radius + 4);
+      sendTo(catapults, target, target.radius + 8);
       escort(priests, attackers, target);
       return;
     }
@@ -578,7 +622,9 @@ export function createAiPlayer(
       const army = own.filter((u) => u.unitType !== 'worker' && !u.garrison);
       const wanted = nextBuilding(workers, army.filter(isSoldier));
       manageBuildings(workers, wanted);
-      manageWorkers(workers, wanted);
+      const tower = wanted ? null : nextTowerUpgrade(army.filter(isSoldier));
+      manageTowers(tower);
+      manageWorkers(workers, wanted, tower);
       manageTraining(workers, army, wanted);
       manageArmy(army, own);
     },

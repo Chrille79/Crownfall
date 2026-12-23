@@ -11,6 +11,7 @@ export type SoundEvent =
   | 'meleeHit'
   | 'bowShoot'
   | 'arrowHit'
+  | 'catapultFire'
   | 'siegeHit'
   | 'buildingDestroyed'
   | 'heal'
@@ -175,6 +176,14 @@ const SOUND_SPECS: Record<SoundEvent, SoundSpec> = {
     pitchMax: 1.08,
     cooldownMs: 75,
     maxDist: 90,
+  },
+  catapultFire: {
+    files: ['assets/audio/kenney/impactWood_heavy_001.ogg', 'assets/audio/kenney/impactWood_heavy_003.ogg'],
+    volume: 0.5,
+    pitchMin: 0.62,
+    pitchMax: 0.74,
+    cooldownMs: 90,
+    maxDist: 100,
   },
   arrowHit: {
     files: [

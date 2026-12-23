@@ -121,7 +121,7 @@ export function createUnitMovement(world: UnitWorld, { switchUnitAnim, syncCarri
     const targetYaw = Math.atan2(tx - u.pos.x, tz - u.pos.z);
     const diff = ((targetYaw - u.yaw + Math.PI) % (Math.PI * 2)) - Math.PI;
     const shortest = diff < -Math.PI ? diff + Math.PI * 2 : diff;
-    u.yaw += shortest * Math.min(1, dt * 12);
+    u.yaw += shortest * Math.min(1, dt * (u.unitType === 'catapult' ? 4 : 12));
   };
 
   const moveUnitStep = (u: GameUnit, tx: number, tz: number, spd: number, dt: number) => {

@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { AssetBank } from './assets';
 import type { EnemyBuilding, EnemyBuildingsManager } from './enemyBuildings';
 import type { FogOfWarSystem } from './fogOfWar';
-import { BUILDING_STATS } from './gameRules';
+import { BUILDING_STATS, TOWER_LEVELS } from './gameRules';
 import { HEX_R, HEX_SCALE_XZ, hexToWorld } from './mapData';
 import type { AnimatedPart } from './propsAndBuildings';
 import { PLAYER_TEAM, TEAM_INFO, type UnitTeam, teamAsset } from './teams';
@@ -86,13 +86,13 @@ export const BUILDING_BLUEPRINTS: Record<BuildingKind, BuildingBlueprint> = {
     kind: 'tower',
     name: 'Vakttorn',
     icon: '🏰',
-    asset: 'buildings/{team}/building_tower_B_{team}.gltf',
+    asset: TOWER_LEVELS[0].asset,
     scale: 3.55,
     woodCost: 30,
-    stoneCost: 40,
+    stoneCost: 20,
     maxHp: BUILDING_STATS.tower.maxHp,
-    buildTimeSec: 9,
-    visionRadius: 26,
+    buildTimeSec: 7,
+    visionRadius: TOWER_LEVELS[0].vision,
     foodBonus: BUILDING_STATS.tower.foodBonus,
     desc: 'Skjuter fiender, stor sikt',
   },
@@ -415,7 +415,8 @@ export function createConstructionSystem(
         site.root.remove(site.scaffoldingMesh, site.ringMesh);
         site.building.foodBonus = bp.foodBonus;
         site.building.isTower = site.kind === 'tower';
-        site.building.trains = BUILDING_STATS[site.kind].trains ?? null;
+        site.building.towerLevel = 1;
+        site.building.trains = BUILDING_STATS[site.kind].trains ?? [];
 
         // Special per-building completion touches!
         if (site.kind === 'farm') {

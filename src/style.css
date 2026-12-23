@@ -676,6 +676,27 @@ body,
   white-space: nowrap;
 }
 
+/* Upgrading a tower */
+#btn-upgrade-tower {
+  position: relative;
+  overflow: hidden;
+  flex: none;
+  min-width: 170px;
+}
+
+#btn-upgrade-tower.working {
+  opacity: 1;
+}
+
+#tower-stats {
+  align-self: center;
+  padding: 0 6px;
+  font-size: 11px;
+  line-height: 1.5;
+  color: #d6dde8;
+  white-space: pre-line;
+}
+
 /* Training queues */
 #cmd-panel-train.hidden,
 .cmd-btn.hidden,

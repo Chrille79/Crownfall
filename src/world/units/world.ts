@@ -8,7 +8,8 @@ import type { SharedWorldUniforms } from '../terrain';
 import type { InteractiveTreeManager } from '../treeManager';
 import type { HexNavigation, StaticCollider, WorldMapData } from '../worldMap';
 import type { CharacterAssets } from './assets';
-import type { GameUnit, ResourceKind, TeamBase, UnitTeam } from './types';
+import { CATAPULT_SPEED } from './catapult';
+import type { FowQuery, GameUnit, ResourceKind, TeamBase, UnitTeam } from './types';
 
 /** Everything the unit system needs from the rest of the game. */
 export interface UnitSystemDeps {
@@ -37,12 +38,15 @@ export interface UnitWorld extends UnitSystemDeps {
   getUnitRadius: () => number;
   baseOf: (team: UnitTeam) => TeamBase;
   allSites: () => ConstructionSite[];
+  fowQuery?: FowQuery; // What the player sees, as of the latest frame
 }
 
 export const BASE_UNIT_SCALE = 0.88;
 export const WALK_SPEED = 5.5;
 export const SOLDIER_SPEED = 7.6;
 export const CARRY_SPEED = 4.6;
+export const marchSpeed = (u: GameUnit) =>
+  u.unitType === 'worker' ? WALK_SPEED : u.unitType === 'catapult' ? CATAPULT_SPEED : SOLDIER_SPEED;
 export const CHOP_STAND_DIST = 1.48;
 export const RESOURCE_PER_TRIP = 10;
 export const DROPOFF_REACH = 5.5;

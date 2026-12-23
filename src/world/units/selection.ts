@@ -28,7 +28,9 @@ export function createUnitSelection(world: UnitWorld) {
             ? '#34d399'
             : u.unitType === 'priest'
               ? '#fde68a'
-              : '#47c8ff';
+              : u.unitType === 'catapult'
+                ? '#fb923c'
+                : '#47c8ff';
       u.selectionRingMat.color.set(u.selected ? activeCol : '#94a3b8');
       u.selectionRingMat.opacity = u.selected ? 0.92 : 0.28;
     }

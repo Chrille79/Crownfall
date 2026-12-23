@@ -4,6 +4,7 @@ import * as SkeletonUtils from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { enhanceStylizedMaterial } from '../assets';
 import { WATER_Y } from '../mapData';
 import { PLAYER_TEAM, TEAM_INFO } from '../teams';
+import { CATAPULT_CLIPS, createCatapult } from './catapult';
 import { createStylizedHammer, createStylizedPickaxe } from './assets';
 import { UNIT_COSTS, type AnimKey, type GameUnit, type ResourceKind, type UnitTeam, type UnitType } from './types';
 import { BASE_UNIT_SCALE, type UnitWorld } from './world';
@@ -57,6 +58,7 @@ const CLOTHING_SWATCHES: Record<UnitType, SwatchRect[]> = {
     { col: 0, row: 1, gradient: PRIEST_ROBE },
     { col: 7, row: 1, gradient: PRIEST_ROBE },
   ],
+  catapult: [], // There is a model in every colour
 };
 
 type Side = 'player' | 'computer';
@@ -65,6 +67,8 @@ const UNIT_STATS: Record<UnitType, { maxHp: Record<Side, number>; damage: Record
   knight: { maxHp: { player: 180, computer: 170 }, damage: { player: 24, computer: 22 }, range: 2.6, interval: 0.95 },
   archer: { maxHp: { player: 100, computer: 105 }, damage: { player: 16, computer: 16 }, range: 16.5, interval: 1.15 },
   priest: { maxHp: { player: 70, computer: 70 }, damage: { player: 0, computer: 0 }, range: 7, interval: 1 }, // Range and pace of healing
+  // Outranges every tower. The damage is to units; buildings take CATAPULT_BUILDING_DAMAGE
+  catapult: { maxHp: { player: 170, computer: 170 }, damage: { player: 45, computer: 45 }, range: 27, interval: 4.5 },
 };
 
 function createTeamSwappedTexture(
@@ -331,8 +335,9 @@ export function createUnitFactory(world: UnitWorld) {
             ? assets.mageGltf.scene
             : assets.workerGltf.scene;
 
-    const charClone = SkeletonUtils.clone(srcScene);
-    enhanceHierarchy(charClone, undefined, { unitType, faction: team });
+    const isCatapult = unitType === 'catapult';
+    const charClone = isCatapult ? createCatapult(bank, team) : SkeletonUtils.clone(srcScene);
+    if (!isCatapult) enhanceHierarchy(charClone, undefined, { unitType, faction: team });
     const typeScaleBoost = unitType === 'knight' ? 1.08 : 1.0;
     charClone.scale.setScalar(BASE_UNIT_SCALE * world.scaleMultiplier * typeScaleBoost);
     unitRoot.add(charClone);
@@ -420,19 +425,21 @@ export function createUnitFactory(world: UnitWorld) {
     unitRoot.add(visionRing);
 
     const mixer = new THREE.AnimationMixer(charClone);
+    const clip = (key: AnimKey, character: THREE.AnimationClip) =>
+      mixer.clipAction(isCatapult ? (CATAPULT_CLIPS[key] ?? CATAPULT_CLIPS.idle) : character);
     const actions: Record<AnimKey, THREE.AnimationAction> = {
-      idle: mixer.clipAction(assets.idleClip),
-      walk: mixer.clipAction(assets.walkClip),
-      carry_walk: mixer.clipAction(assets.carryWalkClip),
-      run: mixer.clipAction(assets.runClip),
-      chop: mixer.clipAction(assets.chopClip),
-      pickaxe: mixer.clipAction(assets.pickaxeClip),
-      hammer: mixer.clipAction(assets.hammerClip),
-      pickup: mixer.clipAction(assets.pickupClip),
-      melee: mixer.clipAction(assets.meleeClip),
-      bow: mixer.clipAction(assets.bowClip),
-      heal: mixer.clipAction(assets.healClip),
-      death: mixer.clipAction(assets.deathClip),
+      idle: clip('idle', assets.idleClip),
+      walk: clip('walk', assets.walkClip),
+      carry_walk: clip('carry_walk', assets.carryWalkClip),
+      run: clip('run', assets.runClip),
+      chop: clip('chop', assets.chopClip),
+      pickaxe: clip('pickaxe', assets.pickaxeClip),
+      hammer: clip('hammer', assets.hammerClip),
+      pickup: clip('pickup', assets.pickupClip),
+      melee: clip('melee', assets.meleeClip),
+      bow: clip('bow', assets.bowClip),
+      heal: clip('heal', assets.healClip),
+      death: clip('death', assets.deathClip),
     };
     actions.idle.setLoop(THREE.LoopRepeat, Infinity);
     actions.walk.setLoop(THREE.LoopRepeat, Infinity);
@@ -442,7 +449,7 @@ export function createUnitFactory(world: UnitWorld) {
     actions.pickaxe.setLoop(THREE.LoopRepeat, Infinity);
     actions.hammer.setLoop(THREE.LoopRepeat, Infinity);
     actions.melee.setLoop(THREE.LoopRepeat, Infinity);
-    actions.bow.setLoop(THREE.LoopRepeat, Infinity);
+    actions.bow.setLoop(isCatapult ? THREE.LoopOnce : THREE.LoopRepeat, isCatapult ? 1 : Infinity);
     actions.heal.setLoop(THREE.LoopRepeat, Infinity);
     actions.pickup.setLoop(THREE.LoopOnce, 1);
     actions.pickup.clampWhenFinished = true;

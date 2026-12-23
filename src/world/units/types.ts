@@ -9,7 +9,7 @@ export type { UnitTeam };
 
 export type ResourceKind = 'wood' | 'stone' | 'gold';
 export type WorkerCommandMode = 'idle' | 'wood' | 'stone' | 'gold';
-export type UnitType = 'worker' | 'knight' | 'archer' | 'priest';
+export type UnitType = 'worker' | 'knight' | 'archer' | 'priest' | 'catapult';
 
 export const UNIT_COSTS: Record<
   UnitType,
@@ -19,6 +19,7 @@ export const UNIT_COSTS: Record<
   knight: { gold: 90, wood: 20, food: 2, trainSeconds: 20, label: 'Riddare', icon: '🛡️' },
   archer: { gold: 80, wood: 30, food: 1, trainSeconds: 16, label: 'Bågskytt', icon: '🏹' },
   priest: { gold: 110, wood: 0, food: 1, trainSeconds: 20, label: 'Präst', icon: '✨' },
+  catapult: { gold: 160, wood: 120, food: 3, trainSeconds: 32, label: 'Katapult', icon: '☄️' },
 };
 
 export const STARTING_RESOURCES: Record<ResourceKind, number> = { wood: 100, stone: 50, gold: 250 };

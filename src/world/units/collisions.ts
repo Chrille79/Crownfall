@@ -13,8 +13,7 @@ export function createCollisionSolver(
 
   return () => {
     const unitR = getUnitRadius();
-    const minUnitDist = unitR * 2.02;
-    const minUnitDistSq = minUnitDist * minUnitDist;
+    const bulk = (u: GameUnit) => (u.unitType === 'catapult' ? 1.9 : 1);
     const isAnchored = (u: GameUnit) =>
       u.task === 'chopping' ||
       u.task === 'mining_stone' ||
@@ -44,8 +43,9 @@ export function createCollisionSolver(
           if (!v.alive) continue;
           let dx = v.pos.x - u.pos.x;
           let dz = v.pos.z - u.pos.z;
+          const minUnitDist = unitR * 1.01 * (bulk(u) + bulk(v));
           const dSq = dx * dx + dz * dz;
-          if (dSq >= minUnitDistSq) continue;
+          if (dSq >= minUnitDist * minUnitDist) continue;
 
           let dist = Math.sqrt(dSq);
           if (dist < 0.001) {

@@ -9,7 +9,9 @@ import {
   MAP_BUILDINGS,
   MINE_MODELS,
   STARTING_FOOD_CAPACITY,
+  MAP_TOWER_LEVEL,
   STONE_PER_DEPOSIT,
+  TOWER_LEVELS,
   mapBuildingName,
 } from './gameRules';
 import { createRng } from './mapData';
@@ -19,12 +21,15 @@ import type { AnimatedPart, BuildBlocker, TorchAnchor, WorldPropsResult } from '
 import { TEAMS, type UnitTeam, teamAsset } from './teams';
 import type { SharedWorldUniforms } from './terrain';
 import { createInteractiveTreeManager } from './treeManager';
+import { CATAPULT_MODEL, CATAPULT_STONE } from './units/catapult';
 import { StaticCollider, WorldMapData, computeBuildingColliderRadius } from './worldMap';
 
 /** Everything a team can own, from the start or by building it. */
 export const teamModels = (team: UnitTeam): string[] => [
-  ...[...Object.values(MAP_BUILDINGS), ...Object.values(BUILDING_BLUEPRINTS)].map((b) => teamAsset(b.asset, team)),
+  ...[...Object.values(MAP_BUILDINGS), ...Object.values(BUILDING_BLUEPRINTS), ...TOWER_LEVELS].map((b) => teamAsset(b.asset, team)),
   MINE_MODELS[team].asset,
+  teamAsset(CATAPULT_MODEL, team),
+  CATAPULT_STONE,
 ];
 
 export function modelsInMapFile(file: MapFile): string[] {
@@ -95,7 +100,7 @@ export function buildMapProps(
       z,
       radius: rules.radius,
       scale: rules.scale,
-      maxHp: stats.maxHp,
+      maxHp: kind === 'tower' ? TOWER_LEVELS[MAP_TOWER_LEVEL - 1].maxHp : stats.maxHp,
       isKeep: kind === 'keep',
       isTower: kind === 'tower',
       bountyGold: rules.bountyGold,

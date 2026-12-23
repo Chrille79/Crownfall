@@ -33,7 +33,7 @@ import {
   AnimatedPart,
   REQUIRED_ASSETS,
 } from './world/propsAndBuildings';
-import { MAX_TRAINING_QUEUE } from './world/gameRules';
+import { CATAPULT_TOWER_LEVEL, MAX_TRAINING_QUEUE, TOWER_LEVELS } from './world/gameRules';
 import { WATER_Y } from './world/mapData';
 import { teamModels } from './world/mapProps';
 import { PLAYER_TEAM, TEAMS, TEAM_INFO, type UnitTeam } from './world/teams';
@@ -125,6 +125,9 @@ async function bootstrap() {
   const controlGroupsBarEl = document.getElementById('control-groups-bar') as HTMLDivElement;
   const cmdPanelBuild = document.getElementById('cmd-panel-build') as HTMLDivElement;
   const cmdPanelTrain = document.getElementById('cmd-panel-train') as HTMLDivElement;
+  const cmdPanelTower = document.getElementById('cmd-panel-tower') as HTMLDivElement;
+  const upgradeTowerBtn = document.getElementById('btn-upgrade-tower') as HTMLButtonElement;
+  const towerStatsEl = document.getElementById('tower-stats') as HTMLSpanElement;
   const commandCardEl = document.getElementById('command-card') as HTMLElement;
   const cmdTitleEl = document.getElementById('cmd-title') as HTMLSpanElement;
   const trainingStripEl = document.getElementById('training-strip') as HTMLDivElement;
@@ -198,12 +201,19 @@ async function bootstrap() {
       const ut = btn.dataset.train as UnitType;
       const c = UNIT_COSTS[ut];
       const queue = pickQueue(ut);
-      btn.classList.toggle('hidden', selectedBuilding?.trains !== ut);
-      btn.disabled = !queue || resources.gold < c.gold || resources.wood < c.wood;
+      btn.classList.toggle('hidden', !selectedBuilding?.trains.includes(ut));
+      const locked = !activeRuntime?.training.isUnlocked(ut);
+      btn.disabled = locked || !queue || resources.gold < c.gold || resources.wood < c.wood;
+      if (ut === 'catapult') {
+        btn.querySelector('.cmd-cost')!.textContent = locked
+          ? `🔒 Kräver ett torn på nivå ${CATAPULT_TOWER_LEVEL}`
+          : `${c.gold}🪙 ${c.wood}🪵 · ${c.food}🌾`;
+      }
       if (!queue) btn.title = 'Kön är full';
       else btn.title = `Träna ${c.label} (${c.trainSeconds} s)`;
     });
     renderTrainingStrip();
+    renderTowerPanel();
     syncCommandCard();
 
     if (placingKind) {
@@ -321,6 +331,8 @@ async function bootstrap() {
         icon = '🏹';
       } else if (g.units.every((u) => u.unitType === 'priest')) {
         icon = '✨';
+      } else if (g.units.every((u) => u.unitType === 'catapult')) {
+        icon = UNIT_COSTS.catapult.icon;
       }
       btn.innerHTML = `<span class="cg-key">${i + 1}</span><span>${icon} ${countLabel}</span>`;
       btn.title = `Grupp ${i + 1} — Klicka: Välj · Dubbelklicka: Zooma · Högerklicka: Rensa`;
@@ -392,12 +404,17 @@ async function bootstrap() {
   rallyRangeRing.renderOrder = 4;
 
   const syncRallyVisual = () => {
-    const showRange = Boolean(activeRuntime && selectedBuilding && selectedBuilding.trains);
+    // How far troops can be sent, or how far a tower shoots
+    const range = !activeRuntime || !selectedBuilding ? 0
+      : selectedBuilding.isTower ? TOWER_LEVELS[selectedBuilding.towerLevel - 1].range
+      : selectedBuilding.trains.length > 0 ? MAX_RALLY_DIST : 0;
+    const showRange = range > 0;
     rallyRangeRing.visible = showRange;
     if (showRange && selectedBuilding) {
       rallyRangeRing.position.set(selectedBuilding.x, selectedBuilding.y + 0.16, selectedBuilding.z);
+      rallyRangeRing.scale.setScalar(range / MAX_RALLY_DIST);
     }
-    if (!activeRuntime || !selectedBuilding || !selectedBuilding.trains || !selectedBuilding.rallyPoint) {
+    if (!activeRuntime || !selectedBuilding || selectedBuilding.trains.length === 0 || !selectedBuilding.rallyPoint) {
       rallyVisualGroup.visible = false;
       return;
     }
@@ -433,7 +450,7 @@ async function bootstrap() {
   /** The queue of the selected building, if it trains this kind of unit and has room for one more. */
   const pickQueue = (ut: UnitType): TrainingQueue | null =>
     (activeRuntime?.training.getQueues() ?? []).find(
-      (q) => q.building === selectedBuilding && q.unitType === ut && q.count < MAX_TRAINING_QUEUE
+      (q) => q.building === selectedBuilding && q.building.trains.includes(ut) && q.items.length < MAX_TRAINING_QUEUE
     ) ?? null;
 
   let progressFills: { queue: TrainingQueue; fill: HTMLElement }[] = [];
@@ -442,9 +459,9 @@ async function bootstrap() {
     progressFills = [];
     const queue = (activeRuntime?.training.getQueues() ?? []).find((q) => q.building === selectedBuilding);
     if (!queue) return;
-    const { icon, label } = UNIT_COSTS[queue.unitType];
     for (let i = 0; i < MAX_TRAINING_QUEUE; i++) {
-      const filled = i < queue.count;
+      const filled = i < queue.items.length;
+      const { icon, label } = UNIT_COSTS[queue.items[i] ?? 'worker'];
       const el = document.createElement('button');
       el.className = 'train-slot';
       el.textContent = filled ? icon : '';
@@ -459,7 +476,7 @@ async function bootstrap() {
       }
       trainingStripEl.appendChild(el);
     }
-    if (queue.count > 0 && !queue.started) {
+    if (queue.items.length > 0 && !queue.started) {
       const warn = document.createElement('span');
       warn.className = 'train-warning';
       warn.textContent = 'Behöver mer mat';
@@ -471,6 +488,45 @@ async function bootstrap() {
   const updateTrainingProgress = () => {
     for (const { queue, fill } of progressFills) fill.style.width = `${queue.progress * 100}%`;
   };
+
+  // ---- Upgrading the selected tower
+  const renderTowerPanel = () => {
+    const tower = selectedBuilding?.isTower ? selectedBuilding : null;
+    cmdPanelTower.classList.toggle('hidden', !tower);
+    if (!tower) return;
+    const now = TOWER_LEVELS[tower.towerLevel - 1];
+    const next = TOWER_LEVELS[tower.towerLevel];
+    const cost = activeRuntime?.enemyBuildings.nextTowerUpgrade(tower) ?? null;
+    const compare = (label: string, value: (level: typeof now) => number) =>
+      next ? `${label} ${value(now)} → ${value(next)}` : `${label} ${value(now)}`;
+    towerStatsEl.textContent = [
+      `${compare('Skada', (l) => l.damage)}  ·  ${compare('Räckvidd', (l) => Math.round(l.range))} m`,
+      compare('Hållbarhet', (l) => l.maxHp),
+    ].join('\n');
+    upgradeTowerBtn.classList.toggle('hidden', !next);
+    if (!next) return;
+    const { wood, stone, gold, seconds } = next.upgrade;
+    const [title, price] = upgradeTowerBtn.querySelectorAll('span');
+    title.textContent = cost ? `⬆️ Uppgradera till nivå ${tower.towerLevel + 1}` : `Bygger nivå ${tower.towerLevel + 1}…`;
+    price.textContent = [wood && `${wood}🪵`, stone && `${stone}🪨`, gold && `${gold}🪙`].filter(Boolean).join(' ') + ` · ${seconds} s`;
+    upgradeTowerBtn.classList.toggle('working', !cost);
+    upgradeTowerBtn.disabled = !cost || resources.wood < wood || resources.stone < stone || resources.gold < gold;
+    updateTowerProgress();
+  };
+  const updateTowerProgress = () => {
+    const progress = selectedBuilding?.upgradeProgress ?? 0;
+    upgradeTowerBtn.querySelector<HTMLElement>('.train-fill')!.style.width = `${progress * 100}%`;
+  };
+  upgradeTowerBtn.addEventListener('click', () => {
+    const cost = selectedBuilding && activeRuntime?.enemyBuildings.nextTowerUpgrade(selectedBuilding);
+    if (!cost || resources.wood < cost.wood || resources.stone < cost.stone || resources.gold < cost.gold) return;
+    resources.wood -= cost.wood;
+    resources.stone -= cost.stone;
+    resources.gold -= cost.gold;
+    activeRuntime!.enemyBuildings.startTowerUpgrade(selectedBuilding!);
+    soundManager.playUI('uiClick');
+    refreshEconomyUI();
+  });
 
   // ---- Workers without a job
   const idleWorkers = () =>
@@ -505,14 +561,17 @@ async function bootstrap() {
       placementBannerEl.classList.add('hidden');
     }
     if (selectedBuilding) {
-      cmdTitleEl.textContent = selectedBuilding.name;
+      cmdTitleEl.textContent = selectedBuilding.isTower
+        ? `${selectedBuilding.name} · nivå ${selectedBuilding.towerLevel}`
+        : selectedBuilding.name;
     } else if (canBuild) {
       cmdTitleEl.textContent = workers === 1 ? 'Arbetare' : `${workers} arbetare`;
     } else {
-      cmdTitleEl.textContent = selected.length > 0 ? `${selected.length} ${selected.length === 1 ? 'soldat' : 'soldater'}` : '';
+      const [one, many] = selected.every((u) => u.unitType === 'catapult') ? ['katapult', 'katapulter'] : ['soldat', 'soldater'];
+      cmdTitleEl.textContent = selected.length > 0 ? `${selected.length} ${selected.length === 1 ? one : many}` : '';
     }
     cmdPanelBuild.classList.toggle('hidden', !canBuild);
-    cmdPanelTrain.classList.toggle('hidden', !selectedBuilding?.trains);
+    cmdPanelTrain.classList.toggle('hidden', !selectedBuilding?.trains.length);
     attackMoveBtn.classList.toggle('hidden', selected.length === workers);
     armyCountBtn.classList.toggle('hidden', armyCount === 0);
     commandCardEl.classList.toggle(
@@ -735,6 +794,16 @@ async function bootstrap() {
     const isWithin = (o: { x: number; z: number }, x: number, z: number, dist: number) =>
       Math.hypot(o.x - x, o.z - z) < dist;
     const constructions: ConstructionSystem[] = [];
+    enemyBuildings.onTowerUpgraded = (b) => {
+      if (isSeen(b.x, b.z)) activeRuntime?.effects.spawnBuildCompleteBurst(b.x, b.y, b.z, 2.7);
+      if (b.team !== PLAYER_TEAM) return;
+      fogOfWar.removeStaticVisionAt(b.x, b.z);
+      fogOfWar.addStaticVisionSource({ x: b.x, z: b.z, y: b.y + 3.5, radius: TOWER_LEVELS[b.towerLevel - 1].vision });
+      spawnFloatingPopup(`${b.name} nivå ${b.towerLevel}!`, '#86efac', new THREE.Vector3(b.x, b.y + 8, b.z));
+      soundManager.playAt('buildDone', b.x, b.z);
+      if (b === selectedBuilding) syncRallyVisual();
+      refreshEconomyUI();
+    };
     const isObstructed = (x: number, z: number) =>
       buildBlockers.some((b) => isWithin(b, x, z, b.r + 1.4)) ||
       treeManager.trees.some((t) => t.state !== 'felled' && isWithin(t, x, z, 2.6)) ||
@@ -875,7 +944,7 @@ async function bootstrap() {
       resources,
       getFoodCapacity: () => activeRuntime?.foodCapacity ?? 0,
       onChanged: refreshEconomyUI,
-      onTrained: ({ unitType, building: b }) => {
+      onTrained: (unitType, b) => {
         soundManager.playAt('trainUnit', b.x, b.z);
         spawnFloatingPopup(`${UNIT_COSTS[unitType].label} klar!`, '#93c5fd', new THREE.Vector3(b.x, b.y + 5.0, b.z));
       },
@@ -1184,8 +1253,9 @@ async function bootstrap() {
 
   trainBtns.forEach((btn) => {
     btn.addEventListener('click', () => {
-      const queue = pickQueue(btn.dataset.train as UnitType);
-      if (queue && activeRuntime?.training.enqueue(queue.building)) soundManager.playUI('uiClick');
+      const unitType = btn.dataset.train as UnitType;
+      const queue = pickQueue(unitType);
+      if (queue && activeRuntime?.training.enqueue(queue.building, unitType)) soundManager.playUI('uiClick');
     });
   });
 
@@ -1482,7 +1552,7 @@ async function bootstrap() {
     }
 
     // Right-click while a production building is selected -> set its Rally Point (within 34m & explored ground!)
-    if (selectedBuilding && selectedBuilding.trains !== null && activeRuntime.units.getSelectedCount() === 0) {
+    if (selectedBuilding && selectedBuilding.trains.length > 0 && activeRuntime.units.getSelectedCount() === 0) {
       const rx = Math.max(-activeRuntime.map.halfMap + 4, Math.min(activeRuntime.map.halfMap - 4, pt.x));
       const rz = Math.max(-activeRuntime.map.halfMap + 4, Math.min(activeRuntime.map.halfMap - 4, pt.z));
       const rallyDist = Math.hypot(rx - selectedBuilding.x, rz - selectedBuilding.z);
@@ -1685,6 +1755,7 @@ async function bootstrap() {
       activeRuntime.training.update(dt);
       if (selectedBuilding?.destroyed) selectBuilding(null);
       updateTrainingProgress();
+      updateTowerProgress();
       refreshIdleWorkers();
       if (aiEnabled && !activeRuntime.gameOver) for (const { ai } of activeRuntime.sides) ai?.update(dt);
       activeRuntime.units.update(dt, matchElapsed, fowQuery, camera);
