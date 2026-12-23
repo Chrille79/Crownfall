@@ -704,7 +704,7 @@ async function bootstrap() {
     minimap.setMap(map, nav.getTreeCountForCell);
     rebuildCameraButtons(map);
     mapSubtitleEl.textContent = map.subtitle;
-    minimapLabelEl.textContent = `${map.name} · ${map.mapSize}×${map.mapSize} m`;
+    minimapLabelEl.textContent = `${map.name} · ${map.sizeLabel}`;
   };
 
   const startMap = MAPS.find((m) => m.id === START_MAP_ID) ?? MAPS.find((m) => m.id === DEFAULT_MAP_ID) ?? MAPS[0];

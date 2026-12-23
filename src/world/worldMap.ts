@@ -64,6 +64,8 @@ export interface WorldMapData {
   subtitle: string;
   mapSize: number;
   halfMap: number;
+  sizeLabel: string;
+  outline: [x: number, z: number][]; // Corners; there is only sea beyond them
   hexCells: HexCell[];
   getHexCell: (q: number, r: number) => HexCell | undefined;
   getHexNeighbor: (cell: HexCell, edgeIdx: number) => HexCell | undefined;
@@ -519,6 +521,8 @@ export function getDemoValleyMap(): WorldMapData {
     subtitle: 'Lookdev POC · 120×120 m',
     mapSize: MAP_SIZE,
     halfMap: HALF_MAP,
+    sizeLabel: `${MAP_SIZE}×${MAP_SIZE} m`,
+    outline: [[HALF_MAP, HALF_MAP], [-HALF_MAP, HALF_MAP], [-HALF_MAP, -HALF_MAP], [HALF_MAP, -HALF_MAP]],
     hexCells: HEX_CELLS,
     getHexCell: getCell,
     getHexNeighbor,

@@ -3,11 +3,12 @@ import './editor.css';
 import { MAP_FILES } from '../maps';
 import { DRAFT_MAP_ID, readDraft, writeDraft } from '../maps/draft';
 import { hexKey, worldToHex } from '../world/mapData';
-import { type AxialCoord, type MapFile, parseMapFile } from '../world/mapFile';
+import { type AxialCoord, type MapFile, isInsideOutline, parseMapFile } from '../world/mapFile';
 import { type EditorScene, createEditorScene } from './editorScene';
 import { type MapIssue, checkMap } from './mapCheck';
 import {
   type Item,
+  HEX_MAP_SIZES,
   MAP_SIZES,
   type MapState,
   type Symmetry,
@@ -20,7 +21,6 @@ import {
   hexLine,
   hexesWithin,
   idFromName,
-  isInsideMap,
   isKeep,
   itemRadius,
   mirrorHex,
@@ -143,7 +143,7 @@ async function start() {
     ({ openedId, unsaved } = draft);
   } else {
     const file = wanted ?? MAP_FILES[0];
-    state = file ? stateFromFile(file) : createNewMap('Min karta', 180);
+    state = file ? stateFromFile(file) : createNewMap('Min karta', { size: 180 });
     openedId = file?.id ?? null;
   }
 
@@ -256,7 +256,7 @@ async function start() {
 
   const usesBrush = () => tool === 'ground' || tool === 'height' || tool === 'trees' || tool === 'erase' || (tool === 'road' && roadErase);
   const brushHexes = (center: AxialCoord) =>
-    hexesWithin(center, tool === 'road' ? 0 : brush - 1).filter((h) => isInsideMap(state.size, h));
+    hexesWithin(center, tool === 'road' ? 0 : brush - 1).filter((h) => isInsideOutline(state, h));
   const mirrored = (hexes: AxialCoord[]) => (symmetry === 'none' ? [] : hexes.map((h) => mirrorHex(symmetry, h)));
 
   const applyBrush = (hexes: AxialCoord[]) => {
@@ -776,7 +776,21 @@ async function start() {
   $('ed-name').addEventListener('keydown', (e) => e.key === 'Enter' && $('ed-name').blur());
 
   const dialog = $<HTMLDialogElement>('ed-new-dialog');
-  $('ed-new-size').replaceChildren(...MAP_SIZES.map((s) => new Option(`${s}×${s} m`, String(s), s === 180, s === 180)));
+  const newShape = $<HTMLSelectElement>('ed-new-shape');
+  const newWidth = $<HTMLSelectElement>('ed-new-width');
+  const newDepth = $<HTMLSelectElement>('ed-new-depth');
+  const fillSizes = (select: HTMLSelectElement, sizes: number[]) => {
+    const chosen = sizes.includes(Number(select.value)) ? Number(select.value) : 180;
+    select.replaceChildren(...sizes.map((s) => new Option(`${s} m`, String(s), s === chosen, s === chosen)));
+  };
+  const renderShape = () => {
+    const isHex = newShape.value === 'hex';
+    fillSizes(newWidth, isHex ? HEX_MAP_SIZES : MAP_SIZES);
+    fillSizes(newDepth, MAP_SIZES);
+    newDepth.parentElement!.classList.toggle('hidden', isHex);
+  };
+  newShape.addEventListener('change', renderShape);
+  renderShape();
   $('ed-new').addEventListener('click', () => {
     if (!confirmLeaving()) return;
     dialog.returnValue = '';
@@ -786,7 +800,15 @@ async function start() {
   dialog.addEventListener('close', () => {
     if (dialog.returnValue !== 'ok') return;
     const name = $<HTMLInputElement>('ed-new-name').value.trim() || 'Min karta';
-    openState(createNewMap(name, Number($<HTMLSelectElement>('ed-new-size').value)), null, true);
+    const width = Number(newWidth.value);
+    const depth = Number(newDepth.value);
+    const shape =
+      newShape.value === 'hex'
+        ? { size: width, outline: { shape: 'hex' as const } }
+        : width === depth
+          ? { size: width }
+          : { size: Math.max(width, depth), outline: { shape: 'rect' as const, width, depth } };
+    openState(createNewMap(name, shape), null, true);
   });
 
   $('ed-download').addEventListener('click', () => download({ ...stateToFile(state), id: openedId ?? freeId(state.name) }));

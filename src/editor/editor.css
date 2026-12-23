@@ -229,6 +229,10 @@
   font-size: 12px;
 }
 
+#ed-new-dialog label.hidden {
+  display: none;
+}
+
 #ed-new-dialog h2 {
   font: 600 17px 'Cinzel', serif;
   color: var(--gold);
