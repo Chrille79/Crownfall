@@ -652,7 +652,7 @@ export function buildTwistedMeadowsProps(
     z: TM_BLUE_BASE.z + 4,
     radius: 5.8,
     scale: 4.3,
-    maxHp: 1600,
+    maxHp: 6400,
     isKeep: true,
     bountyGold: 200,
     mesh: blueKeep.obj,
@@ -675,7 +675,7 @@ export function buildTwistedMeadowsProps(
     TM_BLUE_MINE.z,
     TM_BLUE_MINE.x + 3.4,
     TM_BLUE_MINE.z + 3.2,
-    1200
+    3000
   );
   const keepDropoffPos = new THREE.Vector3(TM_BLUE_BASE.x - 2.2, blueKeep.y, TM_BLUE_BASE.z - 2.0);
 
@@ -697,7 +697,7 @@ export function buildTwistedMeadowsProps(
     z: blueMillPos.z,
     radius: 3.5,
     scale: 3.65,
-    maxHp: 250,
+    maxHp: 625,
     bountyGold: 35,
     foodBonus: 6,
     mesh: blueWindmill.obj,
@@ -765,7 +765,7 @@ export function buildTwistedMeadowsProps(
     z: 61,
     radius: 3.4,
     scale: 3.5,
-    maxHp: 400,
+    maxHp: 1000,
     isTower: true,
     bountyGold: 50,
     mesh: blueTowerE.obj,
@@ -778,7 +778,7 @@ export function buildTwistedMeadowsProps(
     z: 47,
     radius: 3.4,
     scale: 3.5,
-    maxHp: 400,
+    maxHp: 1000,
     isTower: true,
     bountyGold: 50,
     mesh: blueTowerN.obj,
@@ -799,7 +799,7 @@ export function buildTwistedMeadowsProps(
     z: 75,
     radius: 3.8,
     scale: 3.65,
-    maxHp: 280,
+    maxHp: 700,
     bountyGold: 40,
     mesh: blueLumberMill.obj,
   });
@@ -842,7 +842,7 @@ export function buildTwistedMeadowsProps(
     z: TM_RED_BASE.z - 4,
     radius: 5.8,
     scale: 4.3,
-    maxHp: 1600,
+    maxHp: 6400,
     isKeep: true,
     bountyGold: 200,
     mesh: redKeep.obj,
@@ -864,7 +864,7 @@ export function buildTwistedMeadowsProps(
     TM_RED_MINE.z,
     TM_RED_MINE.x - 3.4,
     TM_RED_MINE.z - 3.2,
-    1200
+    3000
   );
 
   const redTowerW = placeModel('buildings/red/building_tower_B_red.gltf', 51, -61, 3.5, -Math.PI * 0.6, 4.2);
@@ -875,7 +875,7 @@ export function buildTwistedMeadowsProps(
     z: -61,
     radius: 3.4,
     scale: 3.5,
-    maxHp: 400,
+    maxHp: 1000,
     isTower: true,
     bountyGold: 50,
     mesh: redTowerW.obj,
@@ -888,7 +888,7 @@ export function buildTwistedMeadowsProps(
     z: -47,
     radius: 3.4,
     scale: 3.5,
-    maxHp: 400,
+    maxHp: 1000,
     isTower: true,
     bountyGold: 50,
     mesh: redTowerS.obj,
@@ -901,7 +901,7 @@ export function buildTwistedMeadowsProps(
     z: -75,
     radius: 3.8,
     scale: 3.65,
-    maxHp: 280,
+    maxHp: 700,
     bountyGold: 40,
     mesh: redLm.obj,
   });
@@ -921,7 +921,7 @@ export function buildTwistedMeadowsProps(
     z: redMillPos.z,
     radius: 3.5,
     scale: 3.65,
-    maxHp: 250,
+    maxHp: 625,
     bountyGold: 35,
     foodBonus: 6,
     mesh: redWindmill.obj,
@@ -959,7 +959,7 @@ export function buildTwistedMeadowsProps(
     Math.atan2(TM_NW_EXP.x - TM_NW_MINE.x, TM_NW_EXP.z - TM_NW_MINE.z),
     6.2
   );
-  economyNodes.addGoldMine(TM_NW_MINE.x, nwMine.y, TM_NW_MINE.z, TM_NW_MINE.x + 3.6, TM_NW_MINE.z + 2.8, 1200);
+  economyNodes.addGoldMine(TM_NW_MINE.x, nwMine.y, TM_NW_MINE.z, TM_NW_MINE.x + 3.6, TM_NW_MINE.z + 2.8, 3000);
   const seMine = placeModel(
     'buildings/yellow/building_mine_yellow.gltf',
     TM_SE_MINE.x,
@@ -968,7 +968,7 @@ export function buildTwistedMeadowsProps(
     Math.atan2(TM_SE_EXP.x - TM_SE_MINE.x, TM_SE_EXP.z - TM_SE_MINE.z),
     6.2
   );
-  economyNodes.addGoldMine(TM_SE_MINE.x, seMine.y, TM_SE_MINE.z, TM_SE_MINE.x - 3.6, TM_SE_MINE.z - 2.8, 1200);
+  economyNodes.addGoldMine(TM_SE_MINE.x, seMine.y, TM_SE_MINE.z, TM_SE_MINE.x - 3.6, TM_SE_MINE.z - 2.8, 3000);
 
   // Subtle neutral weathered ruin monument off-center so center crossroads stays wide for armies
   placeModel('buildings/neutral/building_destroyed.gltf', -9.5, -9.5, 3.2, 0.8, 4.0);

@@ -13,7 +13,8 @@ import type { HexNavigation, WorldMapData } from './worldMap';
 
 /**
  * Computer opponent for the red team. It pays the same prices, has the same food limit and gathers with
- * the same workers as the player. The only thing it knows without scouting is where the player's buildings are.
+ * the same workers as the player. What it knows without scouting is where the player's buildings are, and when
+ * the player has no soldiers left.
  */
 export interface AiPlayer {
   addResource: (kind: ResourceKind, amount: number) => void;
@@ -37,6 +38,7 @@ const REGROUP_TIME = 45; // Pause between a finished attack and the next one
 const FIRST_WAVE_SIZE = 5;
 const WAVE_GROWTH = 2;
 const MAX_WAVE_SIZE = 16;
+const FINISHING_WAVE_SIZE = 8; // Enough to get past towers when the player has no soldiers left
 const EARLY_WORKERS = 8; // Before the barracks stands
 const MAX_WORKERS = 12;
 const MAX_FOOD = 48;
@@ -314,7 +316,10 @@ export function createAiPlayer(
       return;
     }
 
-    const wantedSize = Math.min(MAX_WAVE_SIZE, FIRST_WAVE_SIZE + wavesLaunched * WAVE_GROWTH);
+    // Don't drag out a won game by gathering a full wave against somebody who can't fight back
+    const undefended = wavesLaunched > 0 && foes.every((f) => f.unitType === 'worker');
+    const maxSize = undefended ? FINISHING_WAVE_SIZE : MAX_WAVE_SIZE;
+    const wantedSize = Math.min(maxSize, FIRST_WAVE_SIZE + wavesLaunched * WAVE_GROWTH);
     // A stalled economy must not mean eternal peace: attack with less if it takes too long
     const patience = Math.max(0, clock - nextAttackAt - 60) / 30;
     const ready = clock >= nextAttackAt && reserve.length >= Math.max(3, wantedSize - patience);
