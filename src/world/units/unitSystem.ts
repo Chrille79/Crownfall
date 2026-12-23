@@ -159,6 +159,7 @@ export async function buildUnitSystem(deps: UnitSystemDeps): Promise<UnitSystem>
     selectOnly: selection.selectOnly,
     selectUnitSet: selection.selectUnitSet,
     selectUnitAt: selection.selectUnitAt,
+    findUnitOnScreen: selection.findUnitOnScreen,
     selectInScreenRect: selection.selectInScreenRect,
     spawnUnit,
     assignSelectedToBuild: gathering.assignSelectedToBuild,

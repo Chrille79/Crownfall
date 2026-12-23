@@ -153,6 +153,8 @@ export interface ConstructionSystem {
   cancelPlacement: () => void;
   updateGhostAtWorld: (wx: number, wz: number, fogOfWar: FogOfWarSystem) => boolean;
   confirmPlacement: () => ConstructionSite | null;
+  /** Where the building being placed stands now, or null when it isn't on the map. */
+  getGhost: () => { x: number; y: number; z: number; valid: boolean } | null;
   /** Placement without the ghost UI, for the AI player. */
   canPlaceAt: (q: number, r: number) => boolean;
   placeAt: (kind: BuildingKind, q: number, r: number) => ConstructionSite | null;
@@ -401,6 +403,10 @@ export function createConstructionSystem(
       const site = placeSite(placingKind, ghostHex);
       clearGhost();
       return site;
+    },
+    getGhost() {
+      if (!ghostRoot?.visible || !ghostHex) return null;
+      return { x: ghostHex.x, y: ghostHex.y, z: ghostHex.z, valid: ghostValid };
     },
     canPlaceAt(q, r) {
       return canBuildOnHex(q, r);

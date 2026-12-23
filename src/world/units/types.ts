@@ -164,6 +164,15 @@ export interface UnitSystem {
   selectArmy: () => void;
   clearSelection: () => void;
   selectUnitAt: (x: number, z: number, toggle?: boolean) => boolean;
+  /** The player's unit nearest to a point on the screen, at most `maxPx` from it. */
+  findUnitOnScreen: (
+    x: number,
+    y: number,
+    maxPx: number,
+    camera: THREE.Camera,
+    viewportW: number,
+    viewportH: number
+  ) => GameUnit | null;
   selectInScreenRect: (
     minX: number,
     minY: number,

@@ -141,7 +141,32 @@ export function createUnitSelection(world: UnitWorld) {
     return inside.length;
   };
 
+  /** The player's unit nearest to a point on the screen, within reach of a finger. */
+  const findUnitOnScreen = (
+    x: number,
+    y: number,
+    maxPx: number,
+    camera: THREE.Camera,
+    viewportW: number,
+    viewportH: number
+  ): GameUnit | null => {
+    let best: GameUnit | null = null;
+    let bestDist = maxPx;
+    for (const u of units) {
+      if (!u.alive || u.team !== PLAYER_TEAM) continue;
+      tmpProj.set(u.pos.x, u.pos.y + 1.1, u.pos.z).project(camera);
+      if (tmpProj.z > 1) continue;
+      const d = Math.hypot((tmpProj.x * 0.5 + 0.5) * viewportW - x, (-tmpProj.y * 0.5 + 0.5) * viewportH - y);
+      if (d < bestDist) {
+        bestDist = d;
+        best = u;
+      }
+    }
+    return best;
+  };
+
   return {
+    findUnitOnScreen,
     refreshSelectionRings,
     getSelectedUnits,
     selectAll,

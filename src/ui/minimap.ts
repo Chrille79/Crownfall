@@ -114,6 +114,9 @@ export function createMinimap(
     if (!dragging) return;
     handlePointer(e);
   });
+  canvas.addEventListener('pointercancel', () => {
+    dragging = false;
+  });
   canvas.addEventListener('pointerup', (e) => {
     dragging = false;
     if (canvas.hasPointerCapture(e.pointerId)) canvas.releasePointerCapture(e.pointerId);

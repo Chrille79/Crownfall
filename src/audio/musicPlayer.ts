@@ -61,8 +61,12 @@ class MusicPlayer {
     // Browsers allow sound only after the player has done something on the page
     const unlock = () => this.start();
     window.addEventListener('pointerdown', unlock, { passive: true });
+    window.addEventListener('pointerup', unlock, { passive: true }); // A finger counts only when it is lifted
     window.addEventListener('keydown', unlock, { passive: true });
-    document.addEventListener('visibilitychange', () => this.applyVolume());
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) this.resume();
+      this.applyVolume();
+    });
     window.setInterval(() => this.tick(), 250);
   }
 
@@ -135,7 +139,12 @@ class MusicPlayer {
       this.startTime = this.ctx.currentTime + 0.3;
       this.applyVolume();
     }
-    if (this.ctx.state === 'suspended') void this.ctx.resume();
+    this.resume();
+  }
+
+  /** The browser stops the sound at first, and iOS also after a phone call or another app ("interrupted"). */
+  private resume(): void {
+    if (this.ctx && this.ctx.state !== 'running') this.ctx.resume().catch(() => {});
   }
 
   private applyVolume(): void {

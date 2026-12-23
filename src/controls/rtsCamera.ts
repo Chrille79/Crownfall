@@ -1,12 +1,18 @@
 import * as THREE from 'three';
 import { WATER_Y } from '../world/mapData';
 import type { MapCameraPreset, WorldMapData } from '../world/worldMap';
+import { isTouch } from './touchControls';
 
 export interface RTSCameraController {
   configureForMap: (map: WorldMapData) => void;
   focusPreset: (presetId: string) => void;
   focusPoint: (x: number, y: number, z: number, distance?: number, yaw?: number, pitch?: number) => void;
   panToWorld: (x: number, z: number) => void;
+  /** Moves the ground along with a finger, so many screen pixels. */
+  panByPixels: (dx: number, dy: number) => void;
+  /** Above 1 moves away. */
+  zoomBy: (factor: number) => void;
+  turnBy: (yaw: number, pitch: number) => void;
   getTarget: () => THREE.Vector3;
   getDistance: () => number;
   getYaw: () => number;
@@ -74,6 +80,7 @@ export function createRTSCamera(
   };
 
   const onPointerDown = (e: PointerEvent) => {
+    if (isTouch(e)) return;
     // Left-drag (without Ctrl) pans camera; Ctrl+Left-drag draws the selection box; Middle-drag pans; Right-drag orbits!
     if (e.button === 0 && !e.ctrlKey && !e.metaKey && (!canLeftPan || canLeftPan())) {
       dragMode = 'pending_left_pan';
@@ -93,7 +100,7 @@ export function createRTSCamera(
   };
 
   const onPointerMove = (e: PointerEvent) => {
-    if (dragMode === 'none') return;
+    if (dragMode === 'none' || isTouch(e)) return;
     if (dragMode === 'pending_left_pan') {
       if (Math.hypot(e.clientX - downX, e.clientY - downY) <= 5) return;
       dragMode = 'pan';
@@ -122,6 +129,7 @@ export function createRTSCamera(
   };
 
   const onPointerUp = (e: PointerEvent) => {
+    if (isTouch(e)) return;
     if (dragMode === 'pan') domElement.style.cursor = '';
     dragMode = 'none';
     if (domElement.hasPointerCapture(e.pointerId)) {
@@ -210,6 +218,32 @@ export function createRTSCamera(
     panToWorld(x: number, z: number) {
       desiredTarget.x = x;
       desiredTarget.z = z;
+      clampState();
+    },
+
+    panByPixels(dx: number, dy: number) {
+      const perPixel = (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) * currentDistance) / window.innerHeight;
+      const beforeX = desiredTarget.x;
+      const beforeZ = desiredTarget.z;
+      forwardVec.set(-Math.sin(currentYaw), 0, -Math.cos(currentYaw));
+      rightVec.set(Math.cos(currentYaw), 0, -Math.sin(currentYaw));
+      desiredTarget.addScaledVector(rightVec, -dx * perPixel);
+      // The ground is seen at an angle, so a pixel upwards is further than one sideways
+      desiredTarget.addScaledVector(forwardVec, (dy * perPixel) / Math.max(0.5, Math.sin(currentPitch)));
+      clampState();
+      // At once, without the usual smoothing: the ground has to stay under the finger
+      currentTarget.x += desiredTarget.x - beforeX;
+      currentTarget.z += desiredTarget.z - beforeZ;
+    },
+
+    zoomBy(factor: number) {
+      desiredDistance *= factor;
+      clampState();
+    },
+
+    turnBy(yaw: number, pitch: number) {
+      desiredYaw += yaw;
+      desiredPitch += pitch;
       clampState();
     },
 

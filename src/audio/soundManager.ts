@@ -343,13 +343,20 @@ class SoundManager {
   constructor() {
     const unlock = () => {
       this.ensureContext();
-      if (this.ctx && this.ctx.state === 'suspended') {
-        void this.ctx.resume();
-      }
+      this.resume();
       this.decodePendingBuffers();
     };
     window.addEventListener('pointerdown', unlock, { passive: true });
+    window.addEventListener('pointerup', unlock, { passive: true }); // A finger counts only when it is lifted
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) this.resume();
+    });
     window.addEventListener('keydown', unlock, { passive: true });
+  }
+
+  /** The browser stops the sound at first, and iOS also after a phone call or another app ("interrupted"). */
+  private resume(): void {
+    if (this.ctx && this.ctx.state !== 'running') this.ctx.resume().catch(() => {});
   }
 
   private ensureContext(): AudioContext | null {

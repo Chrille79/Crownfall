@@ -31,7 +31,8 @@ to push to `main`.
 | `index.html`, `src/style.css` | HUD and menu markup and styling |
 | `src/main.ts` | Starts everything: renderer, HUD, command card, mouse and keys, match setup, frame loop |
 | `src/ui/` | Menus, minimap, performance bar, graphics quality, remembered settings |
-| `src/controls/rtsCamera.ts` | Camera |
+| `src/controls/rtsCamera.ts` | Camera, with mouse and keys |
+| `src/controls/touchControls.ts` | Finger gestures for phones and tablets; what they do is under "Touch" in `main.ts` |
 | `src/audio/` | Sound effects and music that follows day, night and battle |
 | `src/world/gameRules.ts` | Balance: building hit points, tower levels, mine contents |
 | `src/world/construction.ts` | `BUILDING_BLUEPRINTS`: what workers can build, and the building itself |
@@ -61,6 +62,8 @@ to push to `main`.
 
 ## Pitfalls
 
+- The game is also played on iPhone and iPad (iOS 26 or later, WebGPU). Whatever needs hovering, the right mouse button
+  or a key also needs a way to do it by touch. `body.touch` marks touch layout; phones lie down and are under 500 px high.
 - The renderer is `WebGPURenderer`. Node materials come from `three/webgpu` and shader functions from `three/tsl`;
   plain `three` is fine for math, geometry and ordinary materials. Custom shaders are TSL nodes, not GLSL.
 - Big battles must stay fast. Each soldier is one merged mesh, and scenery is instanced. Avoid extra draw calls per

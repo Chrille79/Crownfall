@@ -1120,3 +1120,375 @@ body.in-start-menu :is(#resource-bar, #minimap-wrap, #command-card, #btn-menu, #
     max-width: calc(100vw - 162px);
   }
 }
+
+/* ---------------------------------------------------------------- Phones and tablets */
+#touch-buttons,
+#rotate-device,
+.for-touch,
+body:not(.touch) #btn-rally,
+body.touch .for-mouse {
+  display: none;
+}
+
+body.touch .for-touch {
+  display: grid;
+}
+
+.train-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 7px;
+}
+
+.train-row #training-strip {
+  margin-top: 0;
+}
+
+body.touch {
+  /* Room for the notch, the rounded corners and the home bar */
+  --edge-t: max(10px, env(safe-area-inset-top));
+  --edge-r: max(14px, env(safe-area-inset-right));
+  --edge-b: max(12px, env(safe-area-inset-bottom));
+  --edge-l: max(14px, env(safe-area-inset-left));
+  --map-size: 168px;
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  -webkit-text-size-adjust: 100%;
+  -webkit-tap-highlight-color: transparent;
+  touch-action: none;
+  overscroll-behavior: none;
+}
+
+body.touch :is(#scene-canvas, #minimap-canvas) {
+  touch-action: none;
+}
+
+body.touch :is(#menu-overlay, #menu-maps, #hud-panel) {
+  touch-action: pan-y;
+  overscroll-behavior: contain;
+}
+
+body.touch button {
+  touch-action: manipulation;
+}
+
+body.touch #resource-bar {
+  top: calc(var(--perf-bar-h) + var(--edge-t));
+}
+
+body.touch #btn-menu {
+  top: calc(var(--perf-bar-h) + var(--edge-t));
+  right: var(--edge-r);
+  min-height: 44px;
+  font-size: 14px;
+}
+
+body.touch #placement-banner {
+  top: calc(var(--perf-bar-h) + var(--edge-t) + 54px);
+  font-size: 14px;
+  white-space: nowrap;
+}
+
+body.touch #alert-banner {
+  top: calc(var(--perf-bar-h) + var(--edge-t) + 92px);
+  white-space: nowrap;
+}
+
+body.touch #minimap-wrap {
+  left: var(--edge-l);
+  bottom: var(--edge-b);
+}
+
+body.touch #minimap-canvas {
+  width: var(--map-size);
+  height: var(--map-size);
+}
+
+body.touch #touch-buttons {
+  position: fixed;
+  right: var(--edge-r);
+  bottom: var(--edge-b);
+  z-index: 16;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+body.in-start-menu #touch-buttons {
+  display: none !important;
+}
+
+.touch-btn {
+  appearance: none;
+  width: 56px;
+  height: 56px;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--border-gold);
+  border-radius: 50%;
+  background: var(--bg-glass);
+  color: var(--text-primary);
+  font-size: 22px;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.4);
+}
+
+.touch-btn.hidden,
+#touch-tip.hidden {
+  display: none;
+}
+
+.touch-btn.active,
+.touch-btn.confirm {
+  border-color: #4ade80;
+  background: rgba(22, 92, 48, 0.92);
+}
+
+.touch-btn:disabled {
+  opacity: 0.4;
+}
+
+.box-icon {
+  width: 22px;
+  height: 18px;
+  border: 2px dashed currentColor;
+  border-radius: 3px;
+}
+
+/* Between the minimap and the round buttons, in the middle when there is room */
+body.touch #command-card {
+  left: calc(var(--edge-l) + var(--map-size) + 24px);
+  right: calc(var(--edge-r) + 68px);
+  bottom: var(--edge-b);
+  width: fit-content;
+  max-width: none;
+  margin: 0 auto;
+  transform: none;
+}
+
+body.touch .cmd-btn {
+  min-height: 48px;
+  justify-content: center;
+}
+
+body.touch .cmd-title {
+  font-size: 13px;
+}
+
+body.touch .cmd-cost {
+  font-size: 12px;
+}
+
+body.touch .cmd-tab {
+  min-height: 40px;
+  padding: 5px 14px;
+  font-size: 13px;
+}
+
+body.touch .train-slot {
+  min-width: 48px;
+  height: 44px;
+  font-size: 17px;
+}
+
+body.touch .cg-pill {
+  min-height: 40px;
+  padding: 4px 12px;
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+/* Safari zooms in on a field with smaller text than this */
+body.touch .menu-card .toggle-row select {
+  height: 40px;
+  font-size: 16px;
+}
+
+body.touch .menu-card .toggle-row {
+  min-height: 44px;
+}
+
+body.touch .menu-card .toggle-row input[type='checkbox'] {
+  width: 24px;
+  height: 24px;
+}
+
+body.touch .menu-choice,
+body.touch .menu-btn {
+  min-height: 44px;
+}
+
+body.touch #menu-overlay {
+  padding: max(12px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right))
+    max(12px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
+}
+
+#touch-tip {
+  position: fixed;
+  z-index: 38;
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: 280px;
+  padding: 9px 13px;
+  border-radius: 9px;
+  border: 1px solid var(--border-gold-bright);
+  background: rgba(13, 18, 26, 0.97);
+  color: var(--text-primary);
+  font-size: 14px;
+  line-height: 1.4;
+  pointer-events: none;
+}
+
+/* Low screens: phones lying down */
+@media (max-height: 500px) {
+  body.touch {
+    --map-size: 112px;
+    --edge-t: max(6px, env(safe-area-inset-top));
+    --edge-b: max(8px, env(safe-area-inset-bottom));
+  }
+
+  body.touch #resource-bar {
+    left: var(--edge-l);
+    transform: none;
+    gap: 2px;
+    padding: 5px 6px;
+  }
+
+  body.touch :is(.res-label, .res-sep, #clock-day, .minimap-label) {
+    display: none;
+  }
+
+  body.touch #placement-banner {
+    top: calc(var(--perf-bar-h) + var(--edge-t) + 44px);
+    font-size: 13px;
+  }
+
+  body.touch #alert-banner {
+    top: calc(var(--perf-bar-h) + var(--edge-t) + 80px);
+  }
+
+  body.touch #command-card {
+    padding: 6px 8px;
+    gap: 5px;
+  }
+
+  body.touch #cmd-panel-build {
+    display: grid;
+    grid-template-columns: repeat(4, auto);
+  }
+
+  body.touch #cmd-panel-build.hidden {
+    display: none;
+  }
+
+  body.touch .cmd-btn {
+    min-height: 42px;
+    padding: 4px 7px;
+    gap: 0;
+  }
+
+  body.touch .cmd-title {
+    font-size: 12px;
+  }
+
+  body.touch .cmd-cost {
+    font-size: 11px;
+  }
+
+  body.touch .cmd-tab {
+    min-height: 36px;
+  }
+
+  body.touch .touch-btn {
+    width: 52px;
+    height: 52px;
+  }
+
+  body.touch .menu-card {
+    padding: 14px 20px;
+  }
+
+  /* Above the minimap, where they do not cover the middle of the map */
+  body.touch #control-groups-bar {
+    position: fixed;
+    left: var(--edge-l);
+    bottom: calc(var(--edge-b) + var(--map-size) + 22px);
+    transform: none;
+    flex-direction: column-reverse;
+    align-items: flex-start;
+    gap: 4px;
+  }
+
+  body.touch .cg-pill {
+    min-height: 34px;
+  }
+
+  /* The maps to the left and everything else to the right, so that the start button is in view */
+  body.touch .menu-card.menu-start {
+    width: min(720px, 100%);
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    grid-template-rows: auto auto auto auto 1fr;
+    gap: 6px 20px;
+  }
+
+  body.touch #menu-overlay .menu-start.hidden {
+    display: none;
+  }
+
+  body.touch .menu-start > * {
+    grid-column: 2;
+  }
+
+  body.touch .menu-start > .menu-title {
+    grid-column: 1 / -1;
+  }
+
+  body.touch .menu-start > .menu-label {
+    display: none;
+  }
+
+  body.touch .menu-start > #menu-maps {
+    grid-column: 1;
+    grid-row: 2 / 6;
+    grid-template-columns: 1fr 1fr;
+    align-content: start;
+    max-height: 270px;
+  }
+
+  body.touch .menu-start .menu-links {
+    grid-template-columns: 1fr 1fr;
+    align-content: start;
+  }
+
+  body.touch .menu-start .menu-btn {
+    padding: 8px;
+  }
+
+  body.touch .menu-title h1 {
+    font-size: 24px;
+  }
+}
+
+/* Same query as heldUpright in main.ts */
+@media (pointer: coarse) and (orientation: portrait) and (max-width: 600px) {
+  body:not(.in-start-menu) #rotate-device {
+    position: fixed;
+    inset: 0;
+    z-index: 34; /* The menus stay on top */
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 14px;
+    padding: 24px;
+    background: #0d131a;
+    font-size: 17px;
+    text-align: center;
+  }
+
+  #rotate-device span {
+    font-size: 44px;
+    transform: rotate(90deg);
+  }
+}

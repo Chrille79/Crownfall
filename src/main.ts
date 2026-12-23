@@ -8,13 +8,15 @@ import { ao } from 'three/examples/jsm/tsl/display/GTAONode.js';
 import { musicPlayer } from './audio/musicPlayer';
 import { soundManager } from './audio/soundManager';
 import { createRTSCamera } from './controls/rtsCamera';
+import { type ScreenBox, createTouchControls, isTouch, isTouchDevice } from './controls/touchControls';
 import { type MapEntry, MAPS as SAVED_MAPS, getDraftEntry, withOpponents } from './maps';
 import { DRAFT_MAP_ID } from './maps/draft';
 import { createGameMenu } from './ui/gameMenu';
-import { type GraphicsSettings, createGraphicsQuality } from './ui/graphicsQuality';
+import { type GraphicsSettings, createGraphicsQuality, pixelRatioFor } from './ui/graphicsQuality';
 import { createMinimap } from './ui/minimap';
 import { createPerfBar } from './ui/perfBar';
 import { rememberInputs } from './ui/rememberInputs';
+import { createTouchTips, getTouchButtons } from './ui/touchHud';
 import { type AiPlayer, type AttackPlans, type Difficulty, createAiPlayer } from './world/aiPlayer';
 import { createAssetBank } from './world/assets';
 import { TimeOfDayPreset, buildAtmosphere } from './world/atmosphere';
@@ -135,6 +137,14 @@ async function bootstrap() {
   const buildBtns = document.querySelectorAll<HTMLButtonElement>('[data-build]');
   const trainBtns = document.querySelectorAll<HTMLButtonElement>('[data-train]');
 
+  // Switches as soon as the other kind of input is used, e.g. a mouse or trackpad on an iPad
+  let touchMode = isTouchDevice();
+  const touchButtons = getTouchButtons();
+  createTouchTips(document.getElementById('touch-tip') as HTMLDivElement);
+  let boxMode = false; // The next drag with a finger selects units
+  let rallyMode = false; // The next tap sets the rally point of the selected building
+  const rallyBtn = document.getElementById('btn-rally') as HTMLButtonElement;
+
   const resources = { ...STARTING_RESOURCES };
   let armyCount = 0;
   const projVec = new THREE.Vector3();
@@ -217,19 +227,39 @@ async function bootstrap() {
     renderTowerPanel();
     syncCommandCard();
 
+    let banner = '';
     if (placingKind) {
-      const bp = BUILDING_BLUEPRINTS[placingKind];
-      placementBannerEl.textContent = `Placerar ${bp.name} — Vänsterklick: Bygg · Högerklick / Esc: Avbryt`;
-      placementBannerEl.classList.remove('hidden');
+      const { name } = BUILDING_BLUEPRINTS[placingKind];
+      banner = touchMode
+        ? `Placerar ${name} — dra den på plats och tryck ✓`
+        : `Placerar ${name} — Vänsterklick: Bygg · Högerklick / Esc: Avbryt`;
     } else if (attackMoveMode) {
-      placementBannerEl.textContent = '⚔️ Attack-Move — Vänsterklick: Marschera & anfall längs vägen · Högerklick / Esc: Avbryt';
-      placementBannerEl.classList.remove('hidden');
-    } else {
-      placementBannerEl.classList.add('hidden');
+      banner = touchMode
+        ? '⚔️ Anfall — tryck dit armén ska slå sig fram'
+        : '⚔️ Attack-Move — Vänsterklick: Marschera & anfall längs vägen · Högerklick / Esc: Avbryt';
+    } else if (rallyMode) {
+      banner = '🚩 Tryck där nya enheter ska samlas';
+    } else if (boxMode) {
+      banner = '⬚ Dra en ruta runt dem du vill markera';
     }
+    placementBannerEl.textContent = banner;
+    placementBannerEl.classList.toggle('hidden', !banner);
+    syncTouchButtons();
     attackMoveBtn.classList.toggle('active', attackMoveMode);
     attackMoveBtn.disabled = !activeRuntime || activeRuntime.units.getSelectedCount() === 0;
     renderControlGroupsBar();
+  };
+
+  /** Shows the buttons that stand in for Esc, the right mouse button and Ctrl. */
+  const syncTouchButtons = () => {
+    const placing = activeRuntime?.construction.getPlacingKind() ?? null;
+    const hasSelection = selectedBuilding !== null || (activeRuntime?.units.getSelectedCount() ?? 0) > 0;
+    touchButtons.confirm.classList.toggle('hidden', !placing);
+    touchButtons.confirm.disabled = !activeRuntime?.construction.getGhost()?.valid;
+    touchButtons.cancel.classList.toggle('hidden', !placing && !attackMoveMode && !rallyMode && !boxMode && !hasSelection);
+    touchButtons.box.classList.toggle('active', boxMode);
+    touchButtons.box.classList.toggle('hidden', placing !== null);
+    rallyBtn.classList.toggle('active', rallyMode);
   };
 
   // ---- Attack-Move targeting state & Control Groups (1..5)
@@ -237,6 +267,7 @@ async function bootstrap() {
   const setAttackMoveMode = (on: boolean) => {
     if (on && (!activeRuntime || activeRuntime.units.getSelectedCount() === 0)) on = false;
     attackMoveMode = on;
+    boxMode = rallyMode = false;
     if (on) activeRuntime?.construction.cancelPlacement();
     canvas.style.cursor = on ? 'crosshair' : '';
     refreshEconomyUI();
@@ -312,11 +343,26 @@ async function bootstrap() {
     return false;
   };
 
+  let shownControlGroups = '';
   const renderControlGroupsBar = () => {
+    const selected = activeRuntime?.units.getSelectedUnits() ?? [];
+    const groups = controlGroups.map((_, i) => pruneControlGroup(i));
+    // With a keyboard groups are saved with Ctrl or Shift and a number
+    const isSaved = groups.some((g) => g && g.units.length === selected.length && selected.every((u) => g.units.includes(u)));
+    const canSave = touchMode && selected.length > 1 && !isSaved && groups.includes(null);
+    // Buttons that are replaced while they are being pressed lose the click
+    const state = JSON.stringify([
+      activeControlGroupIdx,
+      canSave,
+      touchMode,
+      groups.map((g) => g && [g.building?.name, g.units.map((u) => u.unitType)]),
+    ]);
+    if (state === shownControlGroups) return;
+    shownControlGroups = state;
     controlGroupsBarEl.innerHTML = '';
-    let any = false;
+    let any = canSave;
     for (let i = 0; i < controlGroups.length; i++) {
-      const g = pruneControlGroup(i);
+      const g = groups[i];
       if (!g) continue;
       any = true;
       const btn = document.createElement('button');
@@ -336,15 +382,33 @@ async function bootstrap() {
         icon = UNIT_COSTS.catapult.icon;
       }
       btn.innerHTML = `<span class="cg-key">${i + 1}</span><span>${icon} ${countLabel}</span>`;
-      btn.title = `Grupp ${i + 1} — Klicka: Välj · Dubbelklicka: Zooma · Högerklicka: Rensa`;
+      if (!touchMode) btn.title = `Grupp ${i + 1} — Klicka: Välj · Dubbelklicka: Zooma · Högerklicka: Rensa`;
       btn.addEventListener('click', () => recallControlGroup(i, false));
       btn.addEventListener('dblclick', () => recallControlGroup(i, true));
-      btn.addEventListener('contextmenu', (ev) => {
-        ev.preventDefault();
+      const clear = () => {
         controlGroups[i] = null;
         if (activeControlGroupIdx === i) activeControlGroupIdx = -1;
         renderControlGroupsBar();
+      };
+      btn.addEventListener('contextmenu', (ev) => {
+        ev.preventDefault();
+        clear();
       });
+      controlGroupsBarEl.appendChild(btn);
+      if (touchMode && activeControlGroupIdx === i) {
+        const clearBtn = document.createElement('button');
+        clearBtn.className = 'cg-pill cg-clear';
+        clearBtn.textContent = '🗑';
+        clearBtn.setAttribute('aria-label', `Ta bort grupp ${i + 1}`);
+        clearBtn.addEventListener('click', clear);
+        controlGroupsBarEl.appendChild(clearBtn);
+      }
+    }
+    if (canSave) {
+      const btn = document.createElement('button');
+      btn.className = 'cg-pill';
+      btn.textContent = '＋ Spara grupp';
+      btn.addEventListener('click', () => assignControlGroup(controlGroups.findIndex((_, i) => !pruneControlGroup(i))));
       controlGroupsBarEl.appendChild(btn);
     }
     controlGroupsBarEl.classList.toggle('hidden', !any);
@@ -436,6 +500,7 @@ async function bootstrap() {
       return;
     }
     selectedBuilding = b;
+    boxMode = rallyMode = false;
     buildingRing.visible = b !== null;
     if (b) {
       setAttackMoveMode(false);
@@ -455,10 +520,17 @@ async function bootstrap() {
     ) ?? null;
 
   let progressFills: { queue: TrainingQueue; fill: HTMLElement }[] = [];
+  let shownQueue: TrainingQueue | undefined;
+  let shownQueueState = '';
   const renderTrainingStrip = () => {
+    const queue = (activeRuntime?.training.getQueues() ?? []).find((q) => q.building === selectedBuilding);
+    // Buttons that are replaced while they are being pressed lose the click
+    const state = queue ? `${queue.items.join()} ${queue.started}` : '';
+    if (queue === shownQueue && state === shownQueueState) return;
+    shownQueue = queue;
+    shownQueueState = state;
     trainingStripEl.innerHTML = '';
     progressFills = [];
-    const queue = (activeRuntime?.training.getQueues() ?? []).find((q) => q.building === selectedBuilding);
     if (!queue) return;
     for (let i = 0; i < MAX_TRAINING_QUEUE; i++) {
       const filled = i < queue.items.length;
@@ -561,6 +633,8 @@ async function bootstrap() {
       activeRuntime.construction.cancelPlacement();
       placementBannerEl.classList.add('hidden');
     }
+    syncTouchButtons();
+    renderControlGroupsBar();
     if (selectedBuilding) {
       cmdTitleEl.textContent = selectedBuilding.isTower
         ? `${selectedBuilding.name} · nivå ${selectedBuilding.towerLevel}`
@@ -604,7 +678,7 @@ async function bootstrap() {
     canvas,
     antialias: true,
     powerPreference: 'high-performance',
-    trackTimestamp: true, // GPU time in the performance bar
+    trackTimestamp: !isTouchDevice(), // GPU time in the performance bar
   });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
   renderer.setSize(window.innerWidth, window.innerHeight);
@@ -1131,7 +1205,7 @@ async function bootstrap() {
     document.getElementById('graphics-quality') as HTMLSelectElement,
     (settings) => {
       graphics = settings;
-      renderer.setPixelRatio(Math.min(window.devicePixelRatio, settings.maxPixelRatio) * settings.resolutionScale);
+      renderer.setPixelRatio(pixelRatioFor(settings, window.innerWidth, window.innerHeight));
       atmosphere.setShadowInterval(settings.shadowInterval);
       updateSsao();
     }
@@ -1256,7 +1330,10 @@ async function bootstrap() {
       if (activeRuntime.construction.getPlacingKind() === kind) {
         activeRuntime.construction.cancelPlacement();
       } else {
+        setAttackMoveMode(false);
         activeRuntime.construction.startPlacement(kind);
+        // There is no pointer to follow, so it starts in the middle of the screen
+        if (touchMode) moveGhostTo(window.innerWidth / 2, window.innerHeight * 0.45);
       }
       refreshEconomyUI();
     });
@@ -1348,7 +1425,7 @@ async function bootstrap() {
   });
   document.getElementById('btn-menu')!.addEventListener('click', pauseMatch);
 
-  // Controls:
+  // Mouse controls (for touch, see controls/touchControls.ts and the end of this section):
   // - Left-drag: Pan camera
   // - Ctrl + Left-drag: Green RTS selection box (multi-select)
   // - Left-click: Select friendly unit or building; empty ground clears selection (Ctrl+Left-click toggles unit)
@@ -1420,8 +1497,90 @@ async function bootstrap() {
       (b) => b.ruinMesh ?? b.mesh
     );
 
-  canvas.addEventListener('pointermove', (e) => {
+  const showSelectionBox = (box: ScreenBox | null) => {
+    selectionBoxEl.classList.toggle('hidden', !box);
+    if (!box) return;
+    selectionBoxEl.style.left = `${box.minX}px`;
+    selectionBoxEl.style.top = `${box.minY}px`;
+    selectionBoxEl.style.width = `${box.maxX - box.minX}px`;
+    selectionBoxEl.style.height = `${box.maxY - box.minY}px`;
+  };
+
+  const moveGhostTo = (clientX: number, clientY: number) => {
+    const pt = raycastTerrain(clientX, clientY);
+    if (pt) activeRuntime?.construction.updateGhostAtWorld(pt.x, pt.z, activeRuntime.fogOfWar);
+    syncTouchButtons();
+  };
+
+  /** Pays for the building being placed and sends the selected workers there. */
+  const placeBuilding = () => {
+    const kind = activeRuntime?.construction.getPlacingKind();
+    if (!activeRuntime || !kind) return;
+    const bp = BUILDING_BLUEPRINTS[kind];
+    if (resources.wood < bp.woodCost || resources.stone < bp.stoneCost) return;
+    const site = activeRuntime.construction.confirmPlacement();
+    if (!site) return;
+    activeRuntime.nav.addObstacle(site.x, site.z, 1.95);
+    resources.wood -= bp.woodCost;
+    resources.stone -= bp.stoneCost;
+    activeRuntime.units.assignSelectedToBuild(site);
+    const costLabel = bp.stoneCost > 0 ? `-${bp.woodCost}🪵 -${bp.stoneCost}🪨` : `-${bp.woodCost}🪵`;
+    soundManager.playAt('buildPlace', site.x, site.z);
+    spawnFloatingPopup(costLabel, '#fca5a5', new THREE.Vector3(site.x, site.y + 3.0, site.z));
+    refreshEconomyUI();
+  };
+
+  const attackMoveTo = (clientX: number, clientY: number) => {
+    const pt = raycastTerrain(clientX, clientY);
+    if (pt && activeRuntime) {
+      activeRuntime.units.orderAttackMoveAt(
+        pt.x,
+        pt.z,
+        activeRuntime.fogOfWar.isEnabled() ? activeRuntime.fogOfWar.getVisibilityAt : undefined
+      );
+    }
+    setAttackMoveMode(false);
+  };
+
+  /** The rally point has to be within 34 m, on explored ground. */
+  const setRallyPoint = (building: EnemyBuilding, pt: THREE.Vector3) => {
     if (!activeRuntime) return;
+    const rx = Math.max(-activeRuntime.map.halfMap + 4, Math.min(activeRuntime.map.halfMap - 4, pt.x));
+    const rz = Math.max(-activeRuntime.map.halfMap + 4, Math.min(activeRuntime.map.halfMap - 4, pt.z));
+    const rallyDist = Math.hypot(rx - building.x, rz - building.z);
+    const inUnexplored =
+      activeRuntime.fogOfWar.isEnabled() &&
+      activeRuntime.fogOfWar.getVisibilityAt(rx, rz).explored < 0.35;
+    if (rallyDist > MAX_RALLY_DIST) {
+      soundManager.playUI('uiClick');
+      spawnFloatingPopup(
+        `⚠️ För långt bort (max ${MAX_RALLY_DIST} m)`,
+        '#fca5a5',
+        new THREE.Vector3(rx, Math.max(WATER_Y + 0.5, pt.y + 2.2), rz)
+      );
+      return;
+    }
+    if (inUnexplored) {
+      soundManager.playUI('uiClick');
+      spawnFloatingPopup(
+        '⚠️ Måste vara utforskat område',
+        '#fca5a5',
+        new THREE.Vector3(rx, Math.max(WATER_Y + 0.5, pt.y + 2.2), rz)
+      );
+      return;
+    }
+    building.rallyPoint = { x: rx, z: rz };
+    syncRallyVisual();
+    soundManager.playUI('orderMove');
+    spawnFloatingPopup(
+      '🚩 Samlingspunkt',
+      '#7dd3fc',
+      new THREE.Vector3(rx, Math.max(WATER_Y + 0.5, pt.y + 2.2), rz)
+    );
+  };
+
+  canvas.addEventListener('pointermove', (e) => {
+    if (!activeRuntime || isTouch(e)) return;
     if (activeRuntime.construction.isPlacing()) {
       const pt = raycastTerrain(e.clientX, e.clientY);
       if (pt) {
@@ -1434,20 +1593,18 @@ async function bootstrap() {
       const moved = Math.hypot(e.clientX - pointerDownX, e.clientY - pointerDownY);
       if (moved > 8) {
         isBoxSelecting = true;
-        const left = Math.min(pointerDownX, e.clientX);
-        const top = Math.min(pointerDownY, e.clientY);
-        const width = Math.abs(e.clientX - pointerDownX);
-        const height = Math.abs(e.clientY - pointerDownY);
-        selectionBoxEl.style.left = `${left}px`;
-        selectionBoxEl.style.top = `${top}px`;
-        selectionBoxEl.style.width = `${width}px`;
-        selectionBoxEl.style.height = `${height}px`;
-        selectionBoxEl.classList.remove('hidden');
+        showSelectionBox({
+          minX: Math.min(pointerDownX, e.clientX),
+          minY: Math.min(pointerDownY, e.clientY),
+          maxX: Math.max(pointerDownX, e.clientX),
+          maxY: Math.max(pointerDownY, e.clientY),
+        });
       }
     }
   });
 
   canvas.addEventListener('pointerdown', (e) => {
+    if (isTouch(e)) return;
     pointerDownX = e.clientX;
     pointerDownY = e.clientY;
     pointerDownBtn = e.button;
@@ -1463,6 +1620,7 @@ async function bootstrap() {
     selectionBoxEl.classList.add('hidden');
   });
   canvas.addEventListener('pointerup', (e) => {
+    if (isTouch(e)) return;
     const btn = pointerDownBtn;
     const wasCtrl = pointerDownCtrl;
     pointerDownBtn = -1;
@@ -1503,24 +1661,7 @@ async function bootstrap() {
       const pt = raycastTerrain(e.clientX, e.clientY);
       if (pt) {
         const valid = activeRuntime.construction.updateGhostAtWorld(pt.x, pt.z, activeRuntime.fogOfWar);
-        const kind = activeRuntime.construction.getPlacingKind();
-        if (valid && kind) {
-          const bp = BUILDING_BLUEPRINTS[kind];
-          if (resources.wood >= bp.woodCost && resources.stone >= bp.stoneCost) {
-            const site = activeRuntime.construction.confirmPlacement();
-            if (site) {
-              activeRuntime.nav.addObstacle(site.x, site.z, 1.95);
-              resources.wood -= bp.woodCost;
-              resources.stone -= bp.stoneCost;
-              activeRuntime.units.assignSelectedToBuild(site);
-              const costLabel =
-                bp.stoneCost > 0 ? `-${bp.woodCost}🪵 -${bp.stoneCost}🪨` : `-${bp.woodCost}🪵`;
-              soundManager.playAt('buildPlace', site.x, site.z);
-              spawnFloatingPopup(costLabel, '#fca5a5', new THREE.Vector3(site.x, site.y + 3.0, site.z));
-              refreshEconomyUI();
-            }
-          }
-        }
+        if (valid) placeBuilding();
       }
       return;
     }
@@ -1530,15 +1671,7 @@ async function bootstrap() {
         setAttackMoveMode(false);
         return;
       }
-      const pt = raycastTerrain(e.clientX, e.clientY);
-      if (pt) {
-        activeRuntime.units.orderAttackMoveAt(
-          pt.x,
-          pt.z,
-          activeRuntime.fogOfWar.isEnabled() ? activeRuntime.fogOfWar.getVisibilityAt : undefined
-        );
-      }
-      setAttackMoveMode(false);
+      attackMoveTo(e.clientX, e.clientY);
       return;
     }
 
@@ -1581,38 +1714,7 @@ async function bootstrap() {
 
     // Right-click while a production building is selected -> set its Rally Point (within 34m & explored ground!)
     if (selectedBuilding && selectedBuilding.trains.length > 0 && activeRuntime.units.getSelectedCount() === 0) {
-      const rx = Math.max(-activeRuntime.map.halfMap + 4, Math.min(activeRuntime.map.halfMap - 4, pt.x));
-      const rz = Math.max(-activeRuntime.map.halfMap + 4, Math.min(activeRuntime.map.halfMap - 4, pt.z));
-      const rallyDist = Math.hypot(rx - selectedBuilding.x, rz - selectedBuilding.z);
-      const inUnexplored =
-        activeRuntime.fogOfWar.isEnabled() &&
-        activeRuntime.fogOfWar.getVisibilityAt(rx, rz).explored < 0.35;
-      if (rallyDist > MAX_RALLY_DIST) {
-        soundManager.playUI('uiClick');
-        spawnFloatingPopup(
-          `⚠️ För långt bort (max ${MAX_RALLY_DIST} m)`,
-          '#fca5a5',
-          new THREE.Vector3(rx, Math.max(WATER_Y + 0.5, pt.y + 2.2), rz)
-        );
-        return;
-      }
-      if (inUnexplored) {
-        soundManager.playUI('uiClick');
-        spawnFloatingPopup(
-          '⚠️ Måste vara utforskat område',
-          '#fca5a5',
-          new THREE.Vector3(rx, Math.max(WATER_Y + 0.5, pt.y + 2.2), rz)
-        );
-        return;
-      }
-      selectedBuilding.rallyPoint = { x: rx, z: rz };
-      syncRallyVisual();
-      soundManager.playUI('orderMove');
-      spawnFloatingPopup(
-        '🚩 Samlingspunkt',
-        '#7dd3fc',
-        new THREE.Vector3(rx, Math.max(WATER_Y + 0.5, pt.y + 2.2), rz)
-      );
+      setRallyPoint(selectedBuilding, pt);
       return;
     }
 
@@ -1625,6 +1727,184 @@ async function bootstrap() {
       pickInNeed3D(e.clientX, e.clientY)
     );
   });
+
+  // ---- Touch
+  const TAP_REACH_PX = 30;
+  const DOUBLE_TAP_MS = 350;
+  let lastTappedUnit: GameUnit | null = null;
+  let lastUnitTapAt = 0;
+
+  const unitUnderFinger = (x: number, y: number) =>
+    activeRuntime?.units.findUnitOnScreen(x, y, TAP_REACH_PX, camera, window.innerWidth, window.innerHeight) ?? null;
+
+  /** A finger has no right button, so what is selected and what is tapped decide if a tap selects or gives an order. */
+  const onTap = (x: number, y: number, at: number) => {
+    if (!activeRuntime) return;
+    const { units, construction, enemyBuildings, fogOfWar } = activeRuntime;
+    if (construction.isPlacing()) {
+      moveGhostTo(x, y);
+      return;
+    }
+    if (attackMoveMode) {
+      attackMoveTo(x, y);
+      return;
+    }
+    const pt = raycastTerrain(x, y);
+    if (rallyMode) {
+      if (pt && selectedBuilding) setRallyPoint(selectedBuilding, pt);
+      setRallyMode(false);
+      return;
+    }
+
+    const selected = units.getSelectedUnits();
+    const hasWorkers = selected.some((u) => u.unitType === 'worker');
+    const fowQuery = fogOfWar.isEnabled() ? fogOfWar.getVisibilityAt : undefined;
+
+    const unit = unitUnderFinger(x, y);
+    if (unit) {
+      const isHurt = unit.hp < unit.maxHp && !unit.selected && selected.length > 0;
+      const caretaker = unit.unitType === 'catapult' ? 'worker' : 'priest';
+      if (isHurt && selected.every((u) => u.unitType === caretaker)) {
+        units.commandOrSelectAt(unit.pos.x, unit.pos.z, true, fowQuery);
+        return;
+      }
+      const isDoubleTap = unit === lastTappedUnit && at - lastUnitTapAt < DOUBLE_TAP_MS;
+      lastTappedUnit = unit;
+      lastUnitTapAt = at;
+      selectBuilding(null);
+      activeControlGroupIdx = -1;
+      units.selectUnitSet(isDoubleTap ? sameTypeOnScreen(unit) : [unit]);
+      return;
+    }
+    if (!pt) return;
+
+    if (hasWorkers) {
+      const inNeed = pickInNeed3D(x, y);
+      const site = construction.findNearestIncompleteSite(pt.x, pt.z);
+      if (inNeed || (site && Math.hypot(site.x - pt.x, site.z - pt.z) < 4.5)) {
+        units.commandOrSelectAt(pt.x, pt.z, true, fowQuery, inNeed);
+        return;
+      }
+    }
+    const own =
+      pickFriendlyBuilding3D(x, y) ??
+      enemyBuildings.findAtPoint(pt.x, pt.z, 1.0, (b) => b.team === PLAYER_TEAM && !b.destroyed);
+    if (own) {
+      activeControlGroupIdx = -1;
+      selectBuilding(own);
+      return;
+    }
+    if (selected.length > 0) {
+      // A tap on the roof of a tall building hits the ground far behind it
+      const foe = pickBuilding3D(
+        x,
+        y,
+        (b) => b.team !== PLAYER_TEAM && !b.destroyed && !b.hidden && (!fowQuery || fowQuery(b.x, b.z).explored > 0.35)
+      );
+      units.commandOrSelectAt(foe?.x ?? pt.x, foe?.z ?? pt.z, true, fowQuery);
+      return;
+    }
+    selectBuilding(null);
+  };
+
+  const sameTypeOnScreen = (unit: GameUnit) =>
+    activeRuntime!.units.getTeamUnits(PLAYER_TEAM).filter((u) => {
+      if (u.unitType !== unit.unitType) return false;
+      projVec.copy(u.pos).project(camera);
+      return projVec.z <= 1 && Math.abs(projVec.x) <= 1 && Math.abs(projVec.y) <= 1;
+    });
+
+  const setBoxMode = (on: boolean) => {
+    setAttackMoveMode(false); // Turns off the other modes
+    boxMode = on;
+    refreshEconomyUI();
+  };
+  const setRallyMode = (on: boolean) => {
+    setAttackMoveMode(false);
+    rallyMode = on;
+    refreshEconomyUI();
+  };
+
+  const isAiming = () => attackMoveMode || rallyMode || (activeRuntime?.construction.isPlacing() ?? false);
+  createTouchControls(canvas, rtsCamera, {
+    onTap,
+    // Holding a finger on a unit adds it to the selection, or takes it away
+    onHold(x, y) {
+      const unit = unitUnderFinger(x, y);
+      if (!unit || !activeRuntime) return;
+      const others = activeRuntime.units.getSelectedUnits().filter((u) => u !== unit);
+      selectBuilding(null);
+      activeControlGroupIdx = -1;
+      if (!unit.selected) activeRuntime.units.selectUnitSet([...others, unit]);
+      else if (others.length > 0) activeRuntime.units.selectUnitSet(others);
+      else activeRuntime.units.clearSelection();
+    },
+    canHold: () => !isAiming(),
+    isBoxMode: () => boxMode && !isAiming(),
+    onBoxChange: showSelectionBox,
+    onBoxSelect(box) {
+      setBoxMode(false);
+      selectBuilding(null);
+      activeControlGroupIdx = -1;
+      activeRuntime?.units.selectInScreenRect(
+        box.minX,
+        box.minY,
+        box.maxX,
+        box.maxY,
+        camera,
+        window.innerWidth,
+        window.innerHeight
+      );
+    },
+    getDraggable() {
+      const ghost = activeRuntime?.construction.getGhost();
+      if (!ghost) return null;
+      projVec.set(ghost.x, ghost.y, ghost.z).project(camera);
+      return { x: (projVec.x * 0.5 + 0.5) * window.innerWidth, y: (-projVec.y * 0.5 + 0.5) * window.innerHeight };
+    },
+    onDragTo: moveGhostTo,
+  });
+
+  touchButtons.confirm.addEventListener('click', placeBuilding);
+  touchButtons.box.addEventListener('click', () => setBoxMode(!boxMode));
+  touchButtons.cancel.addEventListener('click', () => {
+    if (activeRuntime?.construction.isPlacing()) {
+      activeRuntime.construction.cancelPlacement();
+      refreshEconomyUI();
+    } else if (attackMoveMode || rallyMode || boxMode) {
+      setAttackMoveMode(false);
+    } else {
+      activeControlGroupIdx = -1;
+      selectBuilding(null);
+      activeRuntime?.units.clearSelection();
+    }
+  });
+  rallyBtn.addEventListener('click', () => setRallyMode(!rallyMode));
+
+  const setTouchMode = (on: boolean) => {
+    touchMode = on;
+    document.body.classList.toggle('touch', on);
+    attackMoveBtn.textContent = on ? '🎯 Anfall' : '🎯 Anfall (A)';
+    attackMoveBtn.title = on
+      ? 'Tryck sedan på ett mål, så slåss armén längs vägen'
+      : 'Attack-Move (A): Vänsterklicka mål så slåss armén längs vägen';
+    refreshEconomyUI();
+  };
+  setTouchMode(touchMode);
+  window.addEventListener(
+    'pointerdown',
+    (e) => {
+      if (isTouch(e) !== touchMode) setTouchMode(isTouch(e));
+    },
+    { capture: true }
+  );
+
+  // Another app or a locked screen: come back to a paused match instead of an attack
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden && touchMode) pauseMatch();
+  });
+  // Safari zooms the page with two fingers even when it is asked not to
+  document.addEventListener('gesturestart', (e) => e.preventDefault());
 
   // Visual crosshair cursor when holding Ctrl for multi-select box
   window.addEventListener('keydown', (e) => {
@@ -1694,13 +1974,24 @@ async function bootstrap() {
     }
   });
 
-  window.addEventListener('resize', () => {
+  let shownWidth = window.innerWidth;
+  let shownHeight = window.innerHeight;
+  const fitWindow = () => {
     const w = window.innerWidth;
     const h = window.innerHeight;
+    if (w === shownWidth && h === shownHeight) return;
+    shownWidth = w;
+    shownHeight = h;
     camera.aspect = w / h;
     camera.updateProjectionMatrix();
+    renderer.setPixelRatio(pixelRatioFor(graphics, w, h));
     renderer.setSize(w, h);
-  });
+  };
+  window.addEventListener('resize', fitWindow);
+  // iOS can report the old size while the screen is being turned
+  window.addEventListener('orientationchange', () => window.setTimeout(fitWindow, 400));
+  // The sign that asks to turn the phone covers the match, which waits meanwhile. Same query as in style.css
+  const heldUpright = window.matchMedia('(pointer: coarse) and (orientation: portrait) and (max-width: 600px)');
 
   loadingFill.style.width = '100%';
   if (draftEntry) {
@@ -1727,7 +2018,7 @@ async function bootstrap() {
     const frameDt = Math.max(0, Math.min(0.05, (now - lastTime) / 1000));
     lastTime = now;
     elapsed += frameDt;
-    const dt = inMatch && !menu.isOpen() ? frameDt : 0;
+    const dt = inMatch && !menu.isOpen() && !heldUpright.matches ? frameDt : 0;
     matchElapsed += dt;
 
     sharedUniforms.uTime.value = elapsed;

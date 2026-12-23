@@ -2,7 +2,16 @@
 <html lang="sv">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, user-scalable=no" />
+    <!-- On the home screen of a phone or tablet the game opens without the browser around it -->
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="Crownfall" />
+    <meta name="theme-color" content="#0d131a" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="apple-touch-icon" href="/icons/icon-180.png" />
+    <link rel="icon" href="/icons/icon-192.png" />
     <title>Crownfall</title>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -194,6 +203,15 @@
       <div id="placement-banner" class="hidden"></div>
       <div id="alert-banner" class="hidden" role="alert"></div>
 
+      <!-- With touch these take the place of Ctrl, Esc and the right mouse button -->
+      <div id="touch-buttons">
+        <button id="btn-touch-confirm" class="touch-btn confirm hidden" aria-label="Bygg här">✓</button>
+        <button id="btn-touch-cancel" class="touch-btn hidden" aria-label="Avbryt eller avmarkera">✕</button>
+        <button id="btn-box-select" class="touch-btn" aria-label="Markera flera"><span class="box-icon"></span></button>
+      </div>
+      <div id="touch-tip" class="hidden" role="tooltip"></div>
+      <div id="rotate-device"><span>📱</span>Vrid telefonen så att den ligger ner</div>
+
       <section id="command-card">
         <div id="control-groups-bar" class="hidden"></div>
         <div class="cmd-tabs">
@@ -255,7 +273,10 @@
             <span class="cmd-cost"></span>
           </button>
         </div>
-        <div id="training-strip"></div>
+        <div class="train-row">
+          <div id="training-strip"></div>
+          <button id="btn-rally" class="cmd-tab">🚩 Samlingspunkt</button>
+        </div>
         </div>
         <div class="cmd-grid hidden" id="cmd-panel-tower">
           <button id="btn-upgrade-tower" class="cmd-btn">
@@ -331,7 +352,19 @@
 
         <section class="menu-card" data-screen="controls">
           <h2>Kontroller</h2>
-          <dl class="menu-keys">
+          <dl class="menu-keys for-touch">
+            <dt>Tryck</dt><dd>Välj en arbetare, soldat eller byggnad. Med någon vald: ge order dit du trycker</dd>
+            <dt>Dubbeltryck</dt><dd>Välj alla av samma sort på skärmen</dd>
+            <dt>Håll och dra</dt><dd>Markera flera, eller använd knappen med den streckade rutan</dd>
+            <dt>Håll på en enhet</dt><dd>Lägg till den bland de valda, eller ta bort den</dd>
+            <dt>✕</dt><dd>Avbryt, eller avmarkera</dd>
+            <dt>Dra</dt><dd>Flytta kameran</dd>
+            <dt>Nyp</dt><dd>Zooma</dd>
+            <dt>Vrid två fingrar</dt><dd>Vrid kameran</dd>
+            <dt>Dra två fingrar upp eller ner</dt><dd>Luta kameran</dd>
+            <dt>Håll på en knapp</dt><dd>Visa vad den gör</dd>
+          </dl>
+          <dl class="menu-keys for-mouse">
             <dt>Vänsterklick</dt><dd>Välj en arbetare för att bygga, eller en byggnad för att träna</dd>
             <dt>Ctrl + vänsterdrag</dt><dd>Markera flera; fler arbetare bygger snabbare</dd>
             <dt>Högerklick</dt><dd>Ge order, eller sätt samlingspunkt</dd>
