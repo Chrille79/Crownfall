@@ -195,6 +195,7 @@ export function createUnitFactory(world: UnitWorld) {
     } else if (unitType === 'archer') {
       const bow = assets.bowGltf.scene.clone(true);
       enhanceHierarchy(bow);
+      bow.rotation.z = Math.PI; // The model's string side points forward in the hand slot
       if (handSlotL) (handSlotL as THREE.Object3D).add(bow);
     }
 
