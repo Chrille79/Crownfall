@@ -25,7 +25,10 @@ export function createTouchTips(tipEl: HTMLElement): void {
       startY = e.touches[0].clientY;
       timer = window.setTimeout(() => {
         shown = true;
-        tipEl.textContent = target.title;
+        // Phones show only the icon of what can be built or trained
+        const name = target.querySelector('.cmd-name')?.textContent;
+        const cost = target.querySelector('.cmd-cost')?.textContent;
+        tipEl.textContent = name ? `${name} · ${cost}\n${target.title}` : target.title;
         tipEl.classList.remove('hidden');
         const rect = target.getBoundingClientRect();
         const half = tipEl.offsetWidth / 2 + 8;

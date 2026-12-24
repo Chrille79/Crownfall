@@ -137,6 +137,9 @@ async function bootstrap() {
   const buildBtns = document.querySelectorAll<HTMLButtonElement>('[data-build]');
   const trainBtns = document.querySelectorAll<HTMLButtonElement>('[data-train]');
 
+  // Phones hide the names, so screen readers need them here
+  for (const btn of [...buildBtns, ...trainBtns]) btn.ariaLabel = btn.querySelector('.cmd-name')!.textContent;
+
   // Switches as soon as the other kind of input is used, e.g. a mouse or trackpad on an iPad
   let touchMode = isTouchDevice();
   const touchButtons = getTouchButtons();
@@ -186,6 +189,14 @@ async function bootstrap() {
     window.setTimeout(() => el.classList.remove('bump'), 220);
   };
 
+  /** Phones show only the icon and the number. */
+  const setTabLabel = (btn: HTMLButtonElement, icon: string, label: string, count: number) => {
+    if (btn.dataset.count === String(count)) return; // Replacing the text during a press loses the click
+    btn.dataset.count = String(count);
+    btn.ariaLabel = `${label} (${count})`;
+    btn.innerHTML = `${icon}<span class="label"> ${label} (</span>${count}<span class="label">)</span>`;
+  };
+
   const refreshEconomyUI = () => {
     resWoodEl.textContent = String(resources.wood);
     resStoneEl.textContent = String(resources.stone);
@@ -195,7 +206,7 @@ async function bootstrap() {
     resFoodEl.textContent = `${foodUsed} / ${foodCap}`;
     resFoodEl.style.color = foodUsed >= foodCap ? '#fca5a5' : '#fff4d2';
     armyCount = activeRuntime ? activeRuntime.units.getArmyCount() : 0;
-    armyCountBtn.textContent = `⚔️ Armé (${armyCount})`;
+    setTabLabel(armyCountBtn, '⚔️', 'Armé', armyCount);
 
     const placingKind = activeRuntime?.construction.getPlacingKind() ?? null;
 
@@ -407,7 +418,9 @@ async function bootstrap() {
     if (canSave) {
       const btn = document.createElement('button');
       btn.className = 'cg-pill';
-      btn.textContent = '＋ Spara grupp';
+      btn.innerHTML = '＋<span class="label"> Spara grupp</span><span class="only-phone">👥</span>';
+      btn.title = 'Spara de valda som en grupp';
+      btn.ariaLabel = 'Spara grupp';
       btn.addEventListener('click', () => assignControlGroup(controlGroups.findIndex((_, i) => !pruneControlGroup(i))));
       controlGroupsBarEl.appendChild(btn);
     }
@@ -610,7 +623,7 @@ async function bootstrap() {
   const refreshIdleWorkers = () => {
     const count = idleWorkers().length;
     const wasHidden = idleWorkersBtn.classList.contains('hidden');
-    idleWorkersBtn.textContent = `💤 Lediga (${count})`;
+    setTabLabel(idleWorkersBtn, '💤', 'Lediga', count);
     if (idleWorkersBtn.classList.toggle('hidden', count === 0) !== wasHidden) syncCommandCard();
   };
   idleWorkersBtn.addEventListener('click', () => {
@@ -1884,7 +1897,8 @@ async function bootstrap() {
   const setTouchMode = (on: boolean) => {
     touchMode = on;
     document.body.classList.toggle('touch', on);
-    attackMoveBtn.textContent = on ? '🎯 Anfall' : '🎯 Anfall (A)';
+    attackMoveBtn.ariaLabel = 'Anfall';
+    attackMoveBtn.innerHTML = `🎯<span class="label"> Anfall${on ? '' : ' (A)'}</span>`;
     attackMoveBtn.title = on
       ? 'Tryck sedan på ett mål, så slåss armén längs vägen'
       : 'Attack-Move (A): Vänsterklicka mål så slåss armén längs vägen';

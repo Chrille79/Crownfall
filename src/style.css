@@ -1125,6 +1125,7 @@ body.in-start-menu :is(#resource-bar, #minimap-wrap, #command-card, #btn-menu, #
 #touch-buttons,
 #rotate-device,
 .for-touch,
+.only-phone,
 body:not(.touch) #btn-rally,
 body.touch .for-mouse {
   display: none;
@@ -1336,13 +1337,14 @@ body.touch #menu-overlay {
   color: var(--text-primary);
   font-size: 14px;
   line-height: 1.4;
+  white-space: pre-line;
   pointer-events: none;
 }
 
 /* Low screens: phones lying down */
 @media (max-height: 500px) {
   body.touch {
-    --map-size: 112px;
+    --map-size: 88px;
     --edge-t: max(6px, env(safe-area-inset-top));
     --edge-b: max(8px, env(safe-area-inset-bottom));
   }
@@ -1367,41 +1369,145 @@ body.touch #menu-overlay {
     top: calc(var(--perf-bar-h) + var(--edge-t) + 80px);
   }
 
-  body.touch #command-card {
-    padding: 6px 8px;
-    gap: 5px;
-  }
-
-  body.touch #cmd-panel-build {
-    display: grid;
-    grid-template-columns: repeat(4, auto);
-  }
-
-  body.touch #cmd-panel-build.hidden {
-    display: none;
-  }
-
-  body.touch .cmd-btn {
-    min-height: 42px;
-    padding: 4px 7px;
-    gap: 0;
-  }
-
-  body.touch .cmd-title {
+  body.touch .res-pill {
+    gap: 3px;
+    padding: 0 4px;
     font-size: 12px;
   }
 
-  body.touch .cmd-cost {
-    font-size: 11px;
+  body.touch .res-icon {
+    font-size: 13px;
+  }
+
+  body.touch .res-val {
+    min-width: 0;
+  }
+
+  body.touch #btn-menu {
+    width: 40px;
+    min-height: 40px;
+    padding: 0;
+    font-size: 18px;
+  }
+
+  body.touch #minimap-wrap {
+    padding: 4px;
+  }
+
+  /* One row of icons. Holding one shows its name and price, see touchHud.ts */
+  body.touch :is(.label, .cmd-name, .cmd-btn:not(#btn-upgrade-tower) .cmd-cost) {
+    display: none;
+  }
+
+  body.touch #command-card {
+    left: calc(var(--edge-l) + var(--map-size) + 18px);
+    right: calc(var(--edge-r) + 54px);
+    flex-flow: row wrap;
+    align-items: center;
+    padding: 4px;
+    gap: 4px;
+  }
+
+  body.touch .only-phone {
+    display: inline;
+  }
+
+  body.touch #command-card.empty {
+    padding: 0;
+  }
+
+  body.touch #cmd-title {
+    margin: 0 4px;
+    font-size: 12px;
+  }
+
+  /* The icons already say that workers are selected */
+  body.touch #command-card:has(#cmd-panel-build:not(.hidden)) #cmd-title {
+    display: none;
+  }
+
+  body.touch .cmd-tabs {
+    gap: 4px;
+  }
+
+  /* No tabs to show leaves no gap */
+  body.touch #command-card:has(#cmd-panel-build:not(.hidden)) .cmd-tabs:not(:has(.cmd-tab:not(.hidden))) {
+    display: none;
+  }
+
+  body.touch .cmd-tabs,
+  body.touch .cmd-grid {
+    flex-wrap: nowrap;
+  }
+
+  body.touch #cmd-panel-build {
+    order: -1;
+  }
+
+  body.touch #cmd-panel-train:not(.hidden) {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  body.touch .train-row {
+    margin: 0;
+    gap: 6px;
+  }
+
+  body.touch #training-strip {
+    gap: 3px;
+    min-height: 0;
+  }
+
+  body.touch .train-slot {
+    min-width: 34px;
+    height: 40px;
+    padding: 0 4px 3px;
+    font-size: 15px;
+  }
+
+  body.touch .cmd-btn {
+    min-width: 42px;
+    min-height: 40px;
+    padding: 2px 6px;
+    align-items: center;
+    gap: 0;
+  }
+
+  body.touch .cmd-icon {
+    font-size: 21px;
+    line-height: 1;
+  }
+
+  /* With only the icon it has to be plain to see what can't be afforded */
+  body.touch .cmd-btn:disabled:not(.working) {
+    opacity: 0.35;
+    filter: grayscale(1);
   }
 
   body.touch .cmd-tab {
-    min-height: 36px;
+    min-width: 40px;
+    min-height: 40px;
+    padding: 2px 8px;
+  }
+
+  body.touch #btn-upgrade-tower {
+    min-width: 0;
+  }
+
+  body.touch #tower-stats {
+    font-size: 10px;
+  }
+
+  body.touch #touch-buttons {
+    gap: 8px;
   }
 
   body.touch .touch-btn {
-    width: 52px;
-    height: 52px;
+    width: 44px;
+    height: 44px;
+    font-size: 18px;
   }
 
   body.touch .menu-card {
@@ -1412,7 +1518,7 @@ body.touch #menu-overlay {
   body.touch #control-groups-bar {
     position: fixed;
     left: var(--edge-l);
-    bottom: calc(var(--edge-b) + var(--map-size) + 22px);
+    bottom: calc(var(--edge-b) + var(--map-size) + 16px);
     transform: none;
     flex-direction: column-reverse;
     align-items: flex-start;
