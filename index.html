@@ -209,7 +209,7 @@
         <button id="btn-touch-cancel" class="touch-btn hidden" aria-label="Avbryt eller avmarkera">✕</button>
         <button id="btn-box-select" class="touch-btn" aria-label="Markera flera"><span class="box-icon"></span></button>
       </div>
-      <div id="touch-tip" class="hidden" role="tooltip"></div>
+      <div id="command-tip" class="hidden" role="tooltip"></div>
       <div id="rotate-device"><span>📱</span>Vrid telefonen så att den ligger ner</div>
 
       <section id="command-card">
@@ -221,50 +221,50 @@
           <button id="btn-select-army" class="cmd-tab cmd-army-btn hidden" title="Markera alla Riddare, Bågskyttar & Präster">⚔️ Armé (0)</button>
         </div>
         <div class="cmd-grid hidden" id="cmd-panel-build">
-          <button data-build="farm" class="cmd-btn" title="Ger +6 Mat + 2 vetefält">
+          <button data-build="farm" class="cmd-btn" data-tip="Ger +6 Mat + 2 vetefält">
             <span class="cmd-title"><span class="cmd-icon">🌾</span> <span class="cmd-name">Väderkvarn</span></span>
-            <span class="cmd-cost">40🪵 · +6 Mat</span>
+            <span class="cmd-cost">40🪵</span>
           </button>
-          <button data-build="barracks" class="cmd-btn" title="Tränar Riddare">
+          <button data-build="barracks" class="cmd-btn" data-tip="Tränar Riddare">
             <span class="cmd-title"><span class="cmd-icon">⚔️</span> <span class="cmd-name">Kasern</span></span>
             <span class="cmd-cost">60🪵 30🪨</span>
           </button>
-          <button data-build="archeryrange" class="cmd-btn" title="Tränar Bågskyttar">
+          <button data-build="archeryrange" class="cmd-btn" data-tip="Tränar Bågskyttar">
             <span class="cmd-title"><span class="cmd-icon">🏹</span> <span class="cmd-name">Skyttebana</span></span>
             <span class="cmd-cost">60🪵</span>
           </button>
-          <button data-build="church" class="cmd-btn" title="Tränar Präster som läker skadade">
+          <button data-build="church" class="cmd-btn" data-tip="Tränar Präster som läker skadade">
             <span class="cmd-title"><span class="cmd-icon">⛪</span> <span class="cmd-name">Kyrka</span></span>
             <span class="cmd-cost">60🪵 60🪨</span>
           </button>
-          <button data-build="smithy" class="cmd-btn" title="Bygger Katapulter, när du har ett torn på nivå 3">
+          <button data-build="smithy" class="cmd-btn" data-tip="Bygger Katapulter, när du har ett torn på nivå 3">
             <span class="cmd-title"><span class="cmd-icon">🔨</span> <span class="cmd-name">Smedja</span></span>
             <span class="cmd-cost">80🪵 60🪨</span>
           </button>
-          <button data-build="tower" class="cmd-btn" title="Skjuter på fiender och ger sikt. Klicka på det färdiga tornet för att uppgradera det">
+          <button data-build="tower" class="cmd-btn" data-tip="Skjuter på fiender och ger sikt. Klicka på det färdiga tornet för att uppgradera det">
             <span class="cmd-title"><span class="cmd-icon">🏰</span> <span class="cmd-name">Vakttorn</span></span>
             <span class="cmd-cost">30🪵 20🪨</span>
           </button>
-          <button data-build="lumbermill" class="cmd-btn" title="Extra inlämningsplats för Trä">
+          <button data-build="lumbermill" class="cmd-btn" data-tip="Extra inlämningsplats för Trä">
             <span class="cmd-title"><span class="cmd-icon">🪓</span> <span class="cmd-name">Brädgård</span></span>
             <span class="cmd-cost">50🪵</span>
           </button>
         </div>
         <div class="hidden" id="cmd-panel-train">
         <div class="cmd-grid">
-          <button data-train="worker" class="cmd-btn" title="Tränas i Slottet — samlar Trä, Sten, Guld & bygger">
+          <button data-train="worker" class="cmd-btn" data-tip="Tränas i Slottet — samlar Trä, Sten, Guld & bygger">
             <span class="cmd-title"><span class="cmd-icon">🪓</span> <span class="cmd-name">Arbetare</span></span>
             <span class="cmd-cost">50🪙 · 1🌾</span>
           </button>
-          <button data-train="knight" class="cmd-btn" title="Kräver byggd Kasern — tung närstridssoldat">
+          <button data-train="knight" class="cmd-btn" data-tip="Kräver byggd Kasern — tung närstridssoldat">
             <span class="cmd-title"><span class="cmd-icon">🛡️</span> <span class="cmd-name">Riddare</span></span>
             <span class="cmd-cost">90🪙 20🪵 · 2🌾</span>
           </button>
-          <button data-train="archer" class="cmd-btn" title="Kräver byggd Kasern — snabb bågskytt">
+          <button data-train="archer" class="cmd-btn" data-tip="Kräver byggd Kasern — snabb bågskytt">
             <span class="cmd-title"><span class="cmd-icon">🏹</span> <span class="cmd-name">Bågskytt</span></span>
             <span class="cmd-cost">80🪙 30🪵 · 1🌾</span>
           </button>
-          <button data-train="priest" class="cmd-btn" title="Kräver byggd Kyrka — läker skadade">
+          <button data-train="priest" class="cmd-btn" data-tip="Kräver byggd Kyrka — läker skadade">
             <span class="cmd-title"><span class="cmd-icon">✨</span> <span class="cmd-name">Präst</span></span>
             <span class="cmd-cost">110🪙 · 1🌾</span>
           </button>

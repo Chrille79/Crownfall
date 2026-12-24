@@ -568,7 +568,8 @@ body,
   border: 1px solid var(--border-gold);
   box-shadow: 0 12px 34px rgba(0, 0, 0, 0.48);
   display: flex;
-  flex-direction: column;
+  flex-flow: row wrap; /* One row, when there is room */
+  align-items: center;
   gap: 7px;
 }
 
@@ -581,7 +582,7 @@ body,
 }
 
 #cmd-title {
-  margin-right: 6px;
+  margin: 0 6px;
   font-size: 13px;
   font-weight: 600;
   color: #fff5d9;
@@ -668,6 +669,41 @@ body,
   font-size: 12px;
   font-weight: 600;
   white-space: nowrap;
+}
+
+/* Buildings and units are shown as icons only. Their names and prices are in the tooltip, see ui/commandTips.ts */
+.cmd-name,
+.cmd-btn:not(#btn-upgrade-tower) .cmd-cost {
+  display: none;
+}
+
+.cmd-btn:not(#btn-upgrade-tower) {
+  min-width: 50px;
+  min-height: 46px;
+  align-items: center;
+  justify-content: center;
+}
+
+.cmd-icon {
+  font-size: 25px;
+  line-height: 1;
+}
+
+/* With only the icon it has to be plain to see what can't be bought */
+.cmd-btn:disabled:not(.working) {
+  opacity: 0.35;
+  filter: grayscale(1);
+}
+
+/* Disabled buttons get no mouse events in some browsers. Without a pointer of their own the card gets them instead */
+body:not(.touch) .cmd-btn:disabled {
+  pointer-events: none;
+}
+
+#cmd-panel-train:not(.hidden) {
+  display: flex;
+  align-items: center;
+  gap: 10px;
 }
 
 .cmd-cost {
@@ -786,7 +822,6 @@ body,
   display: flex;
   align-items: center;
   gap: 5px;
-  margin-top: 7px;
   min-height: 32px;
 }
 
@@ -1138,12 +1173,7 @@ body.touch .for-touch {
 .train-row {
   display: flex;
   align-items: center;
-  gap: 12px;
-  margin-top: 7px;
-}
-
-.train-row #training-strip {
-  margin-top: 0;
+  gap: 10px;
 }
 
 body.touch {
@@ -1235,7 +1265,7 @@ body.in-start-menu #touch-buttons {
 }
 
 .touch-btn.hidden,
-#touch-tip.hidden {
+#command-tip.hidden {
   display: none;
 }
 
@@ -1270,10 +1300,6 @@ body.touch #command-card {
 body.touch .cmd-btn {
   min-height: 48px;
   justify-content: center;
-}
-
-body.touch .cmd-title {
-  font-size: 13px;
 }
 
 body.touch .cmd-cost {
@@ -1324,7 +1350,7 @@ body.touch #menu-overlay {
     max(12px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
 }
 
-#touch-tip {
+#command-tip {
   position: fixed;
   z-index: 38;
   transform: translateX(-50%);
@@ -1394,16 +1420,13 @@ body.touch #menu-overlay {
     padding: 4px;
   }
 
-  /* One row of icons. Holding one shows its name and price, see touchHud.ts */
-  body.touch :is(.label, .cmd-name, .cmd-btn:not(#btn-upgrade-tower) .cmd-cost) {
+  body.touch .label {
     display: none;
   }
 
   body.touch #command-card {
     left: calc(var(--edge-l) + var(--map-size) + 18px);
     right: calc(var(--edge-r) + 54px);
-    flex-flow: row wrap;
-    align-items: center;
     padding: 4px;
     gap: 4px;
   }
@@ -1444,14 +1467,7 @@ body.touch #menu-overlay {
     order: -1;
   }
 
-  body.touch #cmd-panel-train:not(.hidden) {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-  }
-
-  body.touch .train-row {
-    margin: 0;
+  body.touch :is(.train-row, #cmd-panel-train) {
     gap: 6px;
   }
 
@@ -1467,7 +1483,7 @@ body.touch #menu-overlay {
     font-size: 15px;
   }
 
-  body.touch .cmd-btn {
+  body.touch .cmd-btn:not(#btn-upgrade-tower) {
     min-width: 42px;
     min-height: 40px;
     padding: 2px 6px;
@@ -1478,12 +1494,6 @@ body.touch #menu-overlay {
   body.touch .cmd-icon {
     font-size: 21px;
     line-height: 1;
-  }
-
-  /* With only the icon it has to be plain to see what can't be afforded */
-  body.touch .cmd-btn:disabled:not(.working) {
-    opacity: 0.35;
-    filter: grayscale(1);
   }
 
   body.touch .cmd-tab {

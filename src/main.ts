@@ -16,7 +16,8 @@ import { type GraphicsSettings, createGraphicsQuality, pixelRatioFor } from './u
 import { createMinimap } from './ui/minimap';
 import { createPerfBar } from './ui/perfBar';
 import { rememberInputs } from './ui/rememberInputs';
-import { createTouchTips, getTouchButtons } from './ui/touchHud';
+import { createCommandTips } from './ui/commandTips';
+import { getTouchButtons } from './ui/touchHud';
 import { type AiPlayer, type AttackPlans, type Difficulty, createAiPlayer } from './world/aiPlayer';
 import { createAssetBank } from './world/assets';
 import { TimeOfDayPreset, buildAtmosphere } from './world/atmosphere';
@@ -137,13 +138,13 @@ async function bootstrap() {
   const buildBtns = document.querySelectorAll<HTMLButtonElement>('[data-build]');
   const trainBtns = document.querySelectorAll<HTMLButtonElement>('[data-train]');
 
-  // Phones hide the names, so screen readers need them here
+  // Only the icons are shown, so screen readers need them here
   for (const btn of [...buildBtns, ...trainBtns]) btn.ariaLabel = btn.querySelector('.cmd-name')!.textContent;
 
   // Switches as soon as the other kind of input is used, e.g. a mouse or trackpad on an iPad
   let touchMode = isTouchDevice();
   const touchButtons = getTouchButtons();
-  createTouchTips(document.getElementById('touch-tip') as HTMLDivElement);
+  createCommandTips(document.getElementById('command-tip') as HTMLDivElement, commandCardEl);
   let boxMode = false; // The next drag with a finger selects units
   let rallyMode = false; // The next tap sets the rally point of the selected building
   const rallyBtn = document.getElementById('btn-rally') as HTMLButtonElement;
@@ -230,9 +231,9 @@ async function bootstrap() {
           ? `🔒 Kräver ett torn på nivå ${CATAPULT_TOWER_LEVEL}`
           : `${c.gold}🪙 ${c.wood}🪵 · ${c.food}🌾`;
       }
-      if (!queue) btn.title = 'Kön är full';
-      else if (ut === 'catapult') btn.title = `Bygg ${c.label} (${c.trainSeconds} s). Skjuter långt och krossar byggnader. Lagas av arbetare`;
-      else btn.title = `Träna ${c.label} (${c.trainSeconds} s)`;
+      if (!queue) btn.dataset.tip = 'Kön är full';
+      else if (ut === 'catapult') btn.dataset.tip = `Bygg ${c.label} (${c.trainSeconds} s). Skjuter långt och krossar byggnader. Lagas av arbetare`;
+      else btn.dataset.tip = `Träna ${c.label} (${c.trainSeconds} s)`;
     });
     renderTrainingStrip();
     renderTowerPanel();
